@@ -22,6 +22,7 @@ type Snapshot struct {
 	Fields    []Field        `json:"fields"`
 	Rules     []Rule         `json:"rules"`
 	Datasets  []dataset.Spec `json:"datasets"`
+	Releases  []Release      `json:"releases"`
 }
 
 // Field 定义请求上下文中的一个字段如何提取。
@@ -160,4 +161,50 @@ func (i *Instance) Labels() map[string]any {
 type Topology struct {
 	Version   int        `json:"version"`
 	Instances []Instance `json:"instances"`
+}
+
+// 灰度发布状态。
+const (
+	ReleaseRunning    = "running"     // 进行中
+	ReleasePaused     = "paused"      // 暂停（不再分流）
+	ReleaseRolledBack = "rolled_back" // 已回滚
+	ReleasePromoted   = "promoted"    // 已全量
+)
+
+// Release 是一次灰度发布：把基线池的一部分流量切到灰度池。
+type Release struct {
+	ID            string        `json:"id"`
+	Name          string        `json:"name"`
+	Description   string        `json:"description,omitempty"`
+	BaselinePool  string        `json:"baseline_pool"`
+	CanaryPool    string        `json:"canary_pool"`
+	CanaryVersion string        `json:"canary_version,omitempty"`
+	Strategy      Strategy      `json:"strategy"`
+	AutoRollback  *AutoRollback `json:"auto_rollback,omitempty"`
+	Status        string        `json:"status"`
+	StatusReason  string        `json:"status_reason,omitempty"`
+	UpdatedAt     time.Time     `json:"updated_at"`
+}
+
+// Active 判断灰度是否正在分流。
+func (r *Release) Active() bool { return r.Status == ReleaseRunning || r.Status == ReleasePromoted }
+
+// Strategy 是灰度分流策略。
+type Strategy struct {
+	Type      string  `json:"type"`                 // weight：按比例；feature：按特征
+	Weight    float64 `json:"weight"`               // 0–100，按比例时使用
+	BucketKey string  `json:"bucket_key,omitempty"` // 分桶字段，缺省 msisdn
+	Salt      string  `json:"salt,omitempty"`       // 分桶盐值，换盐即换一批用户
+	Match     string  `json:"match,omitempty"`      // 按特征时的条件表达式
+	Exclude   string  `json:"exclude,omitempty"`    // 灰度排除条件（如 VIP 号码）
+}
+
+// AutoRollback 是自动回滚条件：与同时段基线对比。
+type AutoRollback struct {
+	Enabled        bool    `json:"enabled"`
+	ErrorRateRatio float64 `json:"error_rate_ratio,omitempty"` // 灰度错误率超过基线的倍数
+	MinErrorRate   float64 `json:"min_error_rate,omitempty"`   // 且至少达到该绝对值（避免基线为 0 时误判）
+	P99Ratio       float64 `json:"p99_ratio,omitempty"`        // 灰度 P99 超过基线的倍数
+	MinSamples     int     `json:"min_samples,omitempty"`      // 最小样本量
+	WindowS        int     `json:"window_s,omitempty"`         // 观察窗口（秒）
 }

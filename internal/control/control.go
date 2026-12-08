@@ -60,6 +60,7 @@ func Run(ctx context.Context, opts Options) error {
 	}
 	s := &Server{opts: opts, store: store, rep: trace.NewReporter(opts.ObserverURL)}
 	go s.syncTopology(ctx)
+	go s.watchReleases(ctx)
 	return httpx.Serve("control", opts.Addr, httpx.CORS(s.Handler()))
 }
 
@@ -121,6 +122,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/rules/{id}/disable", s.toggleRule(false))
 	mux.HandleFunc("POST /api/validate", s.validate)
 	mux.HandleFunc("POST /api/dry-run", s.dryRun)
+	mux.HandleFunc("POST /api/replay-check", s.replayCheck)
+	s.registerReleaseRoutes(mux)
+	s.registerTemplateRoutes(mux)
 
 	// 数据集
 	mux.HandleFunc("GET /api/datasets", s.listDatasets)
@@ -406,6 +410,56 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	d := eng.Decide(extract.Input{Req: hr, Body: body})
 	httpx.JSON(w, 200, map[string]any{"ok": true, "decision": d, "target": s.describeTarget(d)})
+}
+
+// replayCheck 回放验证：把候选配置交给网关，用最近的真实请求重放，报告去向变化。
+// 请求样本只留在网关内存里，返回的只有统计和脱敏示例。
+func (s *Server) replayCheck(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Rules  []config.Rule `json:"rules"`  // 新增或覆盖的规则
+		Delete []string      `json:"delete"` // 要删除的规则
+	}
+	if err := httpx.Decode(r, &req); err != nil {
+		httpx.Error(w, 400, "%v", err)
+		return
+	}
+	cand := s.store.Current().Clone()
+	del := map[string]bool{}
+	for _, id := range req.Delete {
+		del[id] = true
+	}
+	kept := cand.Rules[:0]
+	for _, x := range cand.Rules {
+		if !del[x.ID] {
+			kept = append(kept, x)
+		}
+	}
+	cand.Rules = kept
+	for _, nr := range req.Rules {
+		replaced := false
+		for i := range cand.Rules {
+			if cand.Rules[i].ID == nr.ID {
+				cand.Rules[i], replaced = nr, true
+			}
+		}
+		if !replaced {
+			cand.Rules = append(cand.Rules, nr)
+		}
+	}
+	if _, errs := decision.New(cand); len(errs) > 0 {
+		httpx.JSON(w, 200, map[string]any{"errors": errs})
+		return
+	}
+	body, _ := json.Marshal(map[string]any{"snapshot": cand})
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Post(s.opts.GatewayAdmin+"/api/replay", "application/json", bytes.NewReader(body))
+	if err != nil {
+		httpx.Error(w, 502, "网关不可用：%v", err)
+		return
+	}
+	defer resp.Body.Close()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 // describeTarget 统计决策目标在当前拓扑中对应多少个实例。

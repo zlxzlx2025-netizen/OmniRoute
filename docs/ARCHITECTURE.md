@@ -233,10 +233,11 @@ type Decision struct {
 
 ```json
 {
-  "id": "release-order-v2",
-  "service": "order",
-  "baseline": { "pool": "default", "version": "v1" },
-  "canary": { "pool": "canary", "version": "v2" },
+  "id": "order-v2",
+  "name": "订单服务 v2 灰度",
+  "baseline_pool": "default",
+  "canary_pool": "canary",
+  "canary_version": "v2",
   "strategy": {
     "type": "weight",
     "weight": 5,
@@ -245,17 +246,21 @@ type Decision struct {
     "exclude": "msisdn in ds.vip_numbers"
   },
   "auto_rollback": {
-    "compare_with": "baseline",
-    "error_rate_ratio": 2.0,
-    "p99_ratio": 1.5,
-    "min_samples": 200,
-    "window_s": 30
-  }
+    "enabled": true,
+    "error_rate_ratio": 3,
+    "min_error_rate": 0.03,
+    "p99_ratio": 2,
+    "min_samples": 60,
+    "window_s": 20
+  },
+  "status": "running"
 }
 ```
 
-- 确定性分桶：`MurmurHash3(key + salt) % 100`，同一号码在同一批次里始终落在同一版本；换盐即换一批用户。
-- 自动回滚与同时段基线对比，而不是用绝对阈值，并要求最小样本量，避免小流量下误判。
+- 作用方式：路由规则确定目标池之后，如果目标池是某个进行中灰度的基线池，就按策略决定是否改投灰度池。路由规则可以用 `skip: ["canary"]` 豁免灰度。
+- 策略：`weight` 按比例（确定性分桶 `MurmurHash3(key + salt) % 100`，同一号码在同一批次里始终落在同一版本，换盐即换一批用户）；`feature` 按条件表达式。
+- 状态：`running` 进行中、`paused` 暂停、`rolled_back` 已回滚、`promoted` 已全量。
+- 自动回滚：控制面每 2 秒对比灰度池与基线池同一时间窗口的错误率和 P99，并要求最小样本量，避免小流量下误判。触发后比例归零、记录原因、发出事件。
 
 泳道：命中灰度的请求带上 `x-lane` 头，模拟集群内的下游调用按泳道优先选同版本实例，没有灰度版本时回退基线但继续透传泳道标。
 
@@ -272,6 +277,7 @@ type Decision struct {
 | `GET /api/user/profile` | 读 | 用户信息 |
 
 - **模拟数据库**：进程内的主库、从库 ×2、影子库四个节点，各自有延迟和健康状态。读请求走从库，写请求走主库，带压测标记的请求走影子库。每次访问产生一个数据库层追踪段。
+- **扩缩容**：`POST /api/scale`，如 `{"pool":"default","delta":500}`。扩容时监听新端口，缩容时优雅下线序号最大的实例；拓扑版本递增，控制面同步后推送给网关。
 - **故障注入**（由控制面调用 `:9200`）：对单个实例、按标签选中的一批实例或数据库节点，注入延迟、错误率、宕机（拒绝连接）、恢复。
 - **响应头**：`X-OmniRoute-Instance`、`X-OmniRoute-DB`，供业务仿真页显示"本次由哪台实例处理、数据来自哪个库"。
 
@@ -323,17 +329,24 @@ type Decision struct {
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET/POST/PUT/DELETE | `/api/rules` | 规则管理 |
-| POST | `/api/rules/dry-run` | 试跑 |
-| POST | `/api/rules/replay-check` | 回放验证 |
-| GET/PUT | `/api/datasets/{name}` | 数据集 |
-| GET/PUT | `/api/releases/{id}` | 灰度发布 |
-| GET/POST | `/api/config/versions` | 配置版本、回滚 |
-| POST | `/api/faults` | 故障注入（转发到模拟集群） |
-| PUT | `/api/loadgen` | 调整流量 |
-| GET | `/api/scenarios` | 剧本列表 |
-| POST | `/api/scenarios/{id}/next` | 执行剧本下一步 |
+| GET/POST/PUT/DELETE | `/api/rules`、`/api/rules/{id}` | 规则管理 |
+| POST | `/api/rules/{id}/enable`、`disable` | 启用、停用规则 |
+| POST | `/api/validate` | 校验条件表达式 |
+| POST | `/api/dry-run` | 试跑：用模拟请求走一遍决策，可带未保存的规则 |
+| POST | `/api/replay-check` | 回放验证：用最近 5000 条真实请求重放候选规则 |
 | GET | `/api/templates` | 规则模板库 |
+| POST | `/api/templates/{id}/render` | 用参数渲染模板，得到一条规则 |
+| GET/PUT | `/api/datasets/{name}` | 数据集 |
+| POST | `/api/datasets/{name}/items` | 增删名单条目（加盐哈希名单由控制面负责哈希） |
+| GET/POST | `/api/releases` | 灰度发布列表、新建 |
+| POST | `/api/releases/{id}/weight` | 调整灰度比例 |
+| POST | `/api/releases/{id}/pause`、`resume`、`rollback`、`promote` | 暂停、恢复、回滚、全量 |
+| GET | `/api/versions` | 配置版本历史 |
+| POST | `/api/versions/{v}/rollback` | 回滚到某个版本 |
+| GET | `/api/topology` | 当前实例拓扑 |
+| GET | `/api/scenarios` | 剧本列表（阶段三） |
+| POST | `/api/scenarios/{id}/next` | 执行剧本下一步（阶段三） |
+| — | `/obs/*`、`/gw/*`、`/gwadmin/*`、`/sim/*`、`/loadgen/*` | 转发到观测、网关、网关管理、模拟集群、流量发生器 |
 | GET (SSE) | `/api/config/stream` | 网关订阅配置推送 |
 
 ### 12.2 配置推送

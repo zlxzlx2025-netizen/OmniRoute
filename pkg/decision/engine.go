@@ -13,6 +13,7 @@ import (
 	"github.com/zlxzlx2025-netizen/omniroute/pkg/dataset"
 	"github.com/zlxzlx2025-netizen/omniroute/pkg/expr"
 	"github.com/zlxzlx2025-netizen/omniroute/pkg/extract"
+	"github.com/zlxzlx2025-netizen/omniroute/pkg/hashx"
 )
 
 // Engine 由某一版本的配置编译而成，只读、并发安全。
@@ -23,6 +24,13 @@ type Engine struct {
 	datasets  map[string]dataset.Dataset
 	dsEnv     map[string]any
 	parseBody bool
+	releases  []*compiledRelease
+}
+
+type compiledRelease struct {
+	rel     config.Release
+	match   *expr.Program
+	exclude *expr.Program
 }
 
 type compiledRule struct {
@@ -65,6 +73,19 @@ func New(s *config.Snapshot) (*Engine, []RuleError) {
 		}
 		e.rules = append(e.rules, &compiledRule{rule: r, prog: prog})
 	}
+	for _, rel := range s.Releases {
+		cr, err := CompileRelease(&rel)
+		if err != nil {
+			errs = append(errs, RuleError{RuleID: "release:" + rel.ID, Error: err.Error()})
+			continue
+		}
+		for _, p := range []*expr.Program{cr.match, cr.exclude} {
+			if p != nil && p.References("body") {
+				e.parseBody = true
+			}
+		}
+		e.releases = append(e.releases, cr)
+	}
 	sort.SliceStable(e.rules, func(i, j int) bool {
 		if e.rules[i].rule.Priority != e.rules[j].rule.Priority {
 			return e.rules[i].rule.Priority > e.rules[j].rule.Priority
@@ -97,6 +118,36 @@ func CompileRule(r *config.Rule) (*expr.Program, error) {
 	return prog, nil
 }
 
+// CompileRelease 校验并编译一次灰度发布。
+func CompileRelease(r *config.Release) (*compiledRelease, error) {
+	if r.ID == "" || r.BaselinePool == "" || r.CanaryPool == "" {
+		return nil, fmt.Errorf("灰度发布必须配置 id、baseline_pool 和 canary_pool")
+	}
+	cr := &compiledRelease{rel: *r}
+	switch r.Strategy.Type {
+	case "weight", "":
+		if r.Strategy.Weight < 0 || r.Strategy.Weight > 100 {
+			return nil, fmt.Errorf("灰度 %s：比例必须在 0–100 之间", r.ID)
+		}
+	case "feature":
+		p, err := expr.Compile(r.Strategy.Match)
+		if err != nil {
+			return nil, fmt.Errorf("灰度 %s 的特征条件有误：%v", r.ID, err)
+		}
+		cr.match = p
+	default:
+		return nil, fmt.Errorf("灰度 %s：strategy.type 必须是 weight 或 feature", r.ID)
+	}
+	if r.Strategy.Exclude != "" {
+		p, err := expr.Compile(r.Strategy.Exclude)
+		if err != nil {
+			return nil, fmt.Errorf("灰度 %s 的排除条件有误：%v", r.ID, err)
+		}
+		cr.exclude = p
+	}
+	return cr, nil
+}
+
 // Version 返回配置版本号。
 func (e *Engine) Version() int { return e.version }
 
@@ -112,6 +163,19 @@ type RuleStep struct {
 	Matched  bool   `json:"matched"`
 	Skipped  string `json:"skipped,omitempty"` // disabled / expired
 	Error    string `json:"error,omitempty"`
+}
+
+// ReleaseStep 记录灰度分流的判断过程。
+type ReleaseStep struct {
+	ReleaseID string  `json:"release_id"`
+	Name      string  `json:"name"`
+	Strategy  string  `json:"strategy"`
+	Bucket    int     `json:"bucket"`
+	Weight    float64 `json:"weight"`
+	Hit       bool    `json:"hit"`
+	Reason    string  `json:"reason"`
+	From      string  `json:"from"`
+	To        string  `json:"to"`
 }
 
 // RateLimitSpec 是命中的限流动作。
@@ -143,6 +207,7 @@ type Decision struct {
 	Policy        config.Policy     `json:"policy"`
 	Fields        map[string]string `json:"fields"`
 	Steps         []RuleStep        `json:"steps"`
+	Release       *ReleaseStep      `json:"release,omitempty"`
 	EvalMicros    float64           `json:"eval_us"`
 
 	raw map[string]string
@@ -201,6 +266,7 @@ func (e *Engine) Decide(in extract.Input) *Decision {
 			break // 修饰型规则直接拒绝（如安全封禁），后续不再求值
 		}
 	}
+	e.applyRelease(d, ex.Env)
 	if d.HashKey != "" {
 		d.HashValue = ex.Raw[d.HashKey]
 	}
@@ -267,4 +333,59 @@ func (e *Engine) apply(d *Decision, r *config.Rule) {
 		fb := *r.Fallback
 		d.Fallback = &fb
 	}
+}
+
+// applyRelease 在路由确定之后，按灰度策略把基线池的部分流量切到灰度池。
+func (e *Engine) applyRelease(d *Decision, env map[string]any) {
+	if d.Target == nil || d.Target.Pool == "" {
+		return
+	}
+	for _, cr := range e.releases {
+		r := &cr.rel
+		if r.BaselinePool != d.Target.Pool || !r.Active() {
+			continue
+		}
+		step := &ReleaseStep{ReleaseID: r.ID, Name: r.Name, Strategy: r.Strategy.Type, Weight: r.Strategy.Weight, From: r.BaselinePool}
+		if step.Strategy == "" {
+			step.Strategy = "weight"
+		}
+		d.Release = step
+		switch {
+		case d.Skip["canary"]:
+			step.Reason = "命中的路由规则豁免灰度"
+		case cr.exclude != nil && evalTrue(cr.exclude, env):
+			step.Reason = "命中灰度排除条件"
+		case r.Status == config.ReleasePromoted:
+			step.Hit, step.Reason = true, "灰度已全量"
+		case cr.match != nil:
+			step.Hit = evalTrue(cr.match, env)
+			step.Reason = map[bool]string{true: "命中灰度特征", false: "未命中灰度特征"}[step.Hit]
+		default:
+			key := r.Strategy.BucketKey
+			if key == "" {
+				key = "msisdn"
+			}
+			v := d.raw[key]
+			if v == "" {
+				step.Reason = "缺少分桶字段 " + key
+				break
+			}
+			step.Bucket = hashx.Bucket(v, r.Strategy.Salt)
+			step.Hit = float64(step.Bucket) < r.Strategy.Weight
+			step.Reason = fmt.Sprintf("分桶 %d %s 灰度比例 %.0f%%", step.Bucket, map[bool]string{true: "<", false: "≥"}[step.Hit], r.Strategy.Weight)
+		}
+		if step.Hit {
+			step.To = r.CanaryPool
+			d.Target = &config.Target{Pool: r.CanaryPool}
+			if d.Lane == "" {
+				d.Lane = "canary"
+			}
+		}
+		return
+	}
+}
+
+func evalTrue(p *expr.Program, env map[string]any) bool {
+	ok, err := p.EvalBool(env)
+	return err == nil && ok
 }

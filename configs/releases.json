@@ -1,0 +1,26 @@
+[
+  {
+    "id": "order-v2",
+    "name": "订单服务 v2 灰度",
+    "description": "默认池的流量按号码分桶，逐步切到 v2 灰度池；VIP 号码不参与灰度",
+    "baseline_pool": "default",
+    "canary_pool": "canary",
+    "canary_version": "v2",
+    "strategy": {
+      "type": "weight",
+      "weight": 0,
+      "bucket_key": "msisdn",
+      "salt": "r20261208",
+      "exclude": "msisdn in ds.vip_numbers"
+    },
+    "auto_rollback": {
+      "enabled": true,
+      "error_rate_ratio": 3,
+      "min_error_rate": 0.03,
+      "p99_ratio": 2,
+      "min_samples": 60,
+      "window_s": 20
+    },
+    "status": "running"
+  }
+]
