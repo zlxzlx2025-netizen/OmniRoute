@@ -1,10 +1,10 @@
 # OmniRoute 智能流量调度平台 · 架构设计
 
-> 状态：**待确认（v0.1）**。架构确认后按 [ROADMAP](ROADMAP.md) 分阶段实现。
+> 状态：**v0.2，已确认**。实现进度见 [ROADMAP](ROADMAP.md)。
 
 ## 1. 定位与目标
 
-OmniRoute 是一个面向运营商业务的智能流量调度平台 POC，用于售前对外演示。
+OmniRoute 是一个面向运营商业务的智能流量调度平台 POC，用于对外演示。
 
 **要证明的只有一件事：我们能接住客户提出的任何奇葩路由需求。**
 
@@ -21,9 +21,10 @@ OmniRoute 是一个面向运营商业务的智能流量调度平台 POC，用于
 
 1. **一条命令跑起来，断网也能演。** `make run` 或 `docker compose up` 启动全部组件，不依赖任何外部服务。
 2. **决策引擎独立。** 决策引擎是一个纯函数式的库：输入请求上下文，输出目标和策略。演示版内嵌在网关里，生产落地时可包装成 gRPC 服务挂到 Envoy ext_proc 等外部扩展点上。
-3. **配置与代码分离。** 规则、数据集、灰度发布、剧本都是 YAML / JSON 数据，由控制面管理并热更新。
-4. **可观测优先。** 每个模块都上报追踪和事件，前端所有画面都来自真实数据。
-5. **号码脱敏在源头完成。** 号码明文不离开网关；VIP 名单只存加盐哈希。
+3. **配置与代码分离。** 规则、数据集、灰度发布、剧本都是 JSON 数据，由控制面管理并热更新。
+4. **零第三方依赖。** 后端只用 Go 标准库：表达式引擎、一致性哈希、哈希算法都自行实现，便于审计，也能在离线环境直接编译。
+5. **可观测优先。** 每个模块都上报追踪和事件，前端所有画面都来自真实数据。
+6. **号码脱敏在源头完成。** 号码明文不离开网关；VIP 名单只存加盐哈希。
 
 ## 3. 总体架构
 
@@ -62,7 +63,7 @@ flowchart LR
 | 模块 | 子命令 | 端口 | 职责 |
 |---|---|---|---|
 | 数据面网关 | `gateway` | 8080 业务入口；8081 管理 | 请求流水线、负载均衡、弹性策略、追踪上报 |
-| 控制面 | `control` | 9090（API + 前端静态页 + WebSocket） | 规则、数据集、发布、剧本管理；冲突检测；配置推送 |
+| 控制面 | `control` | 9090（API + 前端静态页 + SSE 推送） | 规则、数据集、发布、剧本管理；冲突检测；配置推送 |
 | 模拟集群 | `sim` | 20000–21999 应用实例；9200 管理 | 2000 个应用实例、模拟数据库、故障注入 |
 | 流量发生器 | `loadgen` | 9300 管理 | 按角色产生背景流量 |
 | 观测汇聚 | `observer` | 9400 | 收集追踪与事件、聚合指标、实时推送、回放 |
@@ -127,29 +128,44 @@ type Decision struct {
 
 ### 6.1 规则示例
 
-```yaml
-id: vip-guarantee
-name: VIP 号码保障
-kind: route                    # route：路由型；modifier：修饰型
-priority: 900
-enabled: true
-extract:
-  msisdn:
-    from: [header:X-MSISDN, jwt:phone, body:$.order.msisdn]
-    normalize: msisdn_cn
-match: 'msisdn in ds.vip_numbers'
-action:
-  target: { pool: vip }
-  lb: p2c_ewma
-  lane: vip
-  skip: [canary, ratelimit]
-policy:
-  timeout: 3s
-  retry: { max: 2, budget: 0.2, exclude_same_host: true }
-fallback: { pool: default }
-owner: 演示管理员
-ttl: null
+```json
+{
+  "id": "vip-guarantee",
+  "name": "VIP 号码保障",
+  "kind": "route",
+  "priority": 900,
+  "enabled": true,
+  "match": "msisdn in ds.vip_numbers",
+  "action": {
+    "target": { "pool": "vip" },
+    "lb": "p2c_ewma",
+    "lane": "vip",
+    "skip": ["ratelimit", "fault", "canary", "mirror"]
+  },
+  "policy": { "timeout_ms": 3000, "retry": { "max": 2, "on_5xx": true, "budget": 0.5 } },
+  "fallback": { "pool": "default" }
+}
 ```
+
+号码从哪里取、如何归一化，由全局的字段定义（`configs/fields.json`）统一描述，规则里直接引用字段名：
+
+```json
+{ "name": "msisdn", "from": ["header:X-MSISDN", "jwt:phone", "query:msisdn", "body:order.msisdn"],
+  "normalize": "msisdn_cn", "sensitive": true }
+```
+
+条件表达式示例：
+
+| 需求 | 条件 |
+|---|---|
+| VIP 号码 | `msisdn in ds.vip_numbers` |
+| 苏州营业厅渠道 | `city == '苏州' && channel == 'hall'` |
+| 5.0 以下老客户端 | `client_version != '' && ver(client_version) < ver('5.0.0')` |
+| 疑似爬虫 | `ua.matches('(?i)(python-requests\|scrapy\|bot)')` |
+| 5% 号码灰度 | `bucket(msisdn, 'r20261208') < 5` |
+| 大额订单 | `body.order.amount >= 1000000` |
+| 内网来源 | `in_cidr(req.ip, '10.0.0.0/8')` |
+| 夜间批处理时段 | `now.hour >= 1 && now.hour < 5` |
 
 ### 6.2 两类规则与求值顺序
 
@@ -171,7 +187,7 @@ ttl: null
 |---|---|
 | 提取器 | 来源：`header`、`query`、`cookie`、`jwt`、`body`（JSONPath）、`path` 段；归一化：`msisdn_cn`、`lower`、`trim`；派生：号段查归属地、携转库查询 |
 | 数据集 | 名单（集合）、映射表（键→值）、号段表（前缀→属性）。单独版本化、热更新；VIP 名单只存加盐哈希 |
-| 条件 | CEL 表达式（cel-go），规则发布时编译并做开销上限检查；正则只允许 RE2 |
+| 条件 | CEL 风格表达式（自研解释器，见 `pkg/expr`），发布时编译并检查节点数上限；正则使用 RE2（线性时间） |
 | 动作 | `target`、`split`（按权重或哈希分桶）、`mirror`、`fault`、`lane`、`tag`、`skip`、`reject`、`tarpit`（蜜罐） |
 | 目标选择器 | 指定实例（`instance`）、池（`pool`）、标签表达式（`selector`）、动态计算（从上下文或映射表算出实例） |
 | 弹性策略 | 超时、重试（次数 + 预算 + 排除上次实例）、对冲（超过 P95 后并发第二个请求）、熔断参数 |
@@ -215,24 +231,31 @@ ttl: null
 
 ## 8. 灰度发布
 
-```yaml
-id: release-order-v2
-service: order
-baseline: { version: v1 }
-canary:   { version: v2, pool: canary }
-strategy:
-  type: weight                 # weight / feature
-  weight: 5                    # 百分比
-  bucket_key: msisdn           # 确定性分桶：MurmurHash3(key + salt) % 100
-  salt: r20261208
-  exclude: ['msisdn in ds.vip_numbers']   # 灰度排除名单
-auto_rollback:
-  compare_with: baseline       # 与同时段基线对比，而不是绝对阈值
-  error_rate_ratio: 2.0
-  p99_ratio: 1.5
-  min_samples: 200
-  window: 30s
+```json
+{
+  "id": "release-order-v2",
+  "service": "order",
+  "baseline": { "pool": "default", "version": "v1" },
+  "canary": { "pool": "canary", "version": "v2" },
+  "strategy": {
+    "type": "weight",
+    "weight": 5,
+    "bucket_key": "msisdn",
+    "salt": "r20261208",
+    "exclude": "msisdn in ds.vip_numbers"
+  },
+  "auto_rollback": {
+    "compare_with": "baseline",
+    "error_rate_ratio": 2.0,
+    "p99_ratio": 1.5,
+    "min_samples": 200,
+    "window_s": 30
+  }
+}
 ```
+
+- 确定性分桶：`MurmurHash3(key + salt) % 100`，同一号码在同一批次里始终落在同一版本；换盐即换一批用户。
+- 自动回滚与同时段基线对比，而不是用绝对阈值，并要求最小样本量，避免小流量下误判。
 
 泳道：命中灰度的请求带上 `x-lane` 头，模拟集群内的下游调用按泳道优先选同版本实例，没有灰度版本时回退基线但继续透传泳道标。
 
@@ -289,9 +312,9 @@ auto_rollback:
 
 - 各模块批量上报到 observer（HTTP `POST /v1/ingest`）。
 - 追踪 ID 由业务仿真页 / 流量发生器生成（W3C `traceparent`），各层透传。
-- observer 按秒聚合指标（按池、按实例、按规则的 QPS、错误率、P50 / P99），通过 WebSocket 推送给前端。
+- observer 按秒聚合指标（按池、按实例、按规则的 QPS、错误率、P50 / P99），通过 SSE 推送给前端。
 - 背景流量抽样保存完整追踪（默认 1%），业务仿真页发出的"主角请求"全量保存。
-- 最近 10 分钟保存在内存环形缓冲区；事件和抽样追踪写入 SQLite，支持演示后回放。
+- 最近 10 分钟的秒级指标和最近 5000 条完整链路保存在内存中；事件追加写入 `data/events.jsonl`，支持演示后回放。
 - 可选导出 OTLP 到 Jaeger，供技术评审查看同一份数据。
 
 ## 12. 控制面
@@ -311,38 +334,34 @@ auto_rollback:
 | GET | `/api/scenarios` | 剧本列表 |
 | POST | `/api/scenarios/{id}/next` | 执行剧本下一步 |
 | GET | `/api/templates` | 规则模板库 |
-| WS | `/ws/config` | 网关订阅配置增量 |
+| GET (SSE) | `/api/config/stream` | 网关订阅配置推送 |
 
 ### 12.2 配置推送
 
-网关启动时拉取全量配置，之后通过 WebSocket 接收增量。规则表和实例表分开推送；实例变化不重建规则索引。
+网关通过 SSE 订阅控制面：连接时收到全量配置和拓扑，之后每次变化再推送。配置和实例表分开推送；实例变化不重建规则索引，并沿用实例的实时统计。
 
 ## 13. 剧本编排
 
-每个剧本是一个 YAML 文件，由若干步骤组成，讲解者点"下一步"逐步执行：
+每个剧本是一个 JSON 文件，由若干步骤组成，讲解者点"下一步"逐步执行：
 
-```yaml
-id: s1-vip-guarantee
-title: VIP 号码保障
-steps:
-  - say: 当前所有流量正常，默认池 1800 台实例健康
-    focus: [topology, kpi]
-  - say: 给默认池注入 50% 错误，并开启全局限流
-    actions:
-      - fault: { selector: 'pool == "default"', error_rate: 0.5 }
-      - rule:  { enable: global-ratelimit }
-    focus: [topology, timeline]
-  - say: 普通用户办理，请求失败或被限流
-    actions:
-      - persona: normal
-      - submit: order
-  - say: 切换为 VIP 号码办理，全程保持 VIP 路径，办理成功
-    actions:
-      - persona: vip
-      - submit: order
-    focus: [request-trace]
-  - say: 恢复现场
-    actions: [ { reset: all } ]
+```json
+{
+  "id": "s1-vip-guarantee",
+  "title": "VIP 号码保障",
+  "steps": [
+    { "say": "当前所有流量正常，默认池 1800 台实例健康", "focus": ["topology", "kpi"] },
+    { "say": "给默认池注入 50% 错误，并开启全局限流",
+      "actions": [
+        { "fault": { "selector": "pool == 'default'", "error_rate": 0.5 } },
+        { "rule": { "enable": "global-ratelimit" } }
+      ],
+      "focus": ["topology", "timeline"] },
+    { "say": "普通用户办理，请求失败或被限流", "actions": [ { "persona": "normal" }, { "submit": "order" } ] },
+    { "say": "切换为 VIP 号码办理，全程保持 VIP 路径，办理成功",
+      "actions": [ { "persona": "vip" }, { "submit": "order" } ], "focus": ["request-trace"] },
+    { "say": "恢复现场", "actions": [ { "reset": "all" } ] }
+  ]
+}
 ```
 
 9 个剧本：VIP 号码保障、灰度自动回滚、灰故障自愈、按地市割接、爬虫进蜜罐、扩缩容不抖动、规则冲突拦截、请求决策链、客户现场出题。
@@ -357,21 +376,20 @@ steps:
 | `/screen` | 监控大屏 | 剧本进度、KPI、2000 实例热力图、规则流量分布、灰度对比曲线、实时决策链、事件时间线 |
 | `/stage` | 分屏主舞台 | 左：业务仿真页（身份切换、办理）；右：四层链路视图（浏览器 → 负载均衡 → 应用服务器池 → 数据库）与单请求慢动作 |
 
-技术：Vue3 + Vite + TypeScript，图表用 ECharts，链路动画用 Canvas。构建产物嵌入 Go 可执行文件（`embed`），由控制面提供。
+技术：Vue3 + Vite + TypeScript，图表用 ECharts，链路动画用 Canvas。构建产物嵌入 Go 可执行文件（`embed`），由控制面提供。前端只访问控制面一个地址，控制面把 `/obs/*`、`/gw/*`、`/sim/*`、`/loadgen/*` 转发给对应组件。
 
 ## 15. 技术选型
 
 | 用途 | 选型 |
 |---|---|
-| 语言 | Go 1.24 |
-| HTTP | 标准库 `net/http`（含 1.22 路由模式）、`httputil.ReverseProxy` |
-| 规则表达式 | `github.com/google/cel-go` |
-| 配置 | `gopkg.in/yaml.v3` |
-| 存储 | `modernc.org/sqlite`（纯 Go，免 cgo，便于跨平台编译） |
-| WebSocket | `github.com/coder/websocket` |
-| 哈希 | MurmurHash3（分桶）、Maglev（自实现） |
+| 语言 | Go 1.22+，**后端零第三方依赖** |
+| HTTP | 标准库 `net/http`（含 1.22 路由模式） |
+| 规则表达式 | 自研 CEL 风格解释器（`pkg/expr`）：只求值无副作用、节点数上限、RE2 正则 |
+| 配置与持久化 | JSON 文件（`configs/` 初始配置，`data/` 运行状态与版本历史） |
+| 推送 | Server-Sent Events（控制面 → 网关、观测 → 前端） |
+| 哈希 | MurmurHash3（分桶）、Maglev、带负载上限的一致性哈希、加盐 SHA-256（名单），均自行实现 |
 | 前端 | Vue3、Vite、TypeScript、ECharts |
-| 部署 | 单一可执行文件；`docker compose` 可选 |
+| 部署 | 单一可执行文件，`make run` 一条命令启动 |
 
 ## 16. 目录结构
 
@@ -380,23 +398,24 @@ omniroute/
 ├── cmd/omniroute/        # 唯一入口，子命令：all / gateway / control / sim / loadgen / observer
 ├── pkg/
 │   ├── decision/         # 决策引擎（独立、可复用）
-│   ├── rules/            # 规则模型、CEL 编译、冲突检测、回放
 │   ├── extract/          # 提取器与归一化
 │   ├── dataset/          # 数据集
 │   ├── lb/               # 负载均衡算法
 │   ├── resilience/       # 熔断、重试预算、对冲
-│   ├── release/          # 灰度发布与自动回滚
+│   ├── expr/             # 规则条件表达式引擎
+│   ├── hashx/            # MurmurHash3、加盐哈希
 │   ├── trace/            # 追踪与事件模型、上报客户端
-│   └── config/           # 配置模型与推送协议
+│   └── config/           # 配置模型
 ├── internal/
 │   ├── gateway/          # 数据面网关
 │   ├── control/          # 控制面与剧本编排
 │   ├── sim/              # 模拟集群与模拟数据库
 │   ├── loadgen/          # 流量发生器
-│   └── observer/         # 观测汇聚
+│   ├── observer/         # 观测汇聚
+│   └── httpx/            # JSON、SSE 等公共工具
 ├── configs/              # 初始规则、数据集、发布、实例拓扑
-├── scenarios/            # 9 个剧本
-├── templates/            # 规则模板库
+├── scenarios/            # 9 个剧本（阶段三）
+├── templates/            # 规则模板库（阶段三）
 ├── web/                  # Vue3 前端
 ├── deploy/               # docker-compose
 └── docs/                 # 文档
@@ -408,9 +427,13 @@ omniroute/
 - VIP 名单在控制面存储为加盐哈希；网关按哈希比对。
 - 控制面 API 演示环境默认只监听本机。
 
-## 18. 待确认事项
+## 18. 已实现的关键数据（阶段一，开发环境实测）
 
-1. 模块划分、端口规划、单一可执行文件的方式是否认可。
-2. 规则模型的两类规则（路由型 / 修饰型）与求值顺序是否认可。
-3. 实例池的划分（2000 台的分配）是否合适。
-4. 9 个剧本是否需要调整。
+| 指标 | 数值 |
+|---|---|
+| 2000 个实例启动耗时 | 约 0.1 秒 |
+| 单条规则条件求值 | 约 0.5 微秒 |
+| 一次完整决策（10 条规则 + 字段提取） | 约 4 微秒 |
+| 默认背景流量下业务 P99 | 约 50 毫秒（不含蜜罐故意拖慢的流量） |
+
+以上为开发环境数据，演示前需在演示用笔记本上重新实测。

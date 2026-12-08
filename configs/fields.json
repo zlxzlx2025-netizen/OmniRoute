@@ -1,0 +1,54 @@
+[
+  {
+    "name": "msisdn",
+    "description": "手机号码（统一归一化为 11 位）",
+    "from": ["header:X-MSISDN", "jwt:phone", "query:msisdn", "body:order.msisdn"],
+    "normalize": "msisdn_cn",
+    "sensitive": true
+  },
+  {
+    "name": "province",
+    "description": "号码归属省份（查号段表）",
+    "derive": { "dataset": "msisdn_segments", "key": "msisdn", "attr": "province" }
+  },
+  {
+    "name": "city",
+    "description": "号码归属地市（查号段表）",
+    "derive": { "dataset": "msisdn_segments", "key": "msisdn", "attr": "city" }
+  },
+  {
+    "name": "channel",
+    "description": "渠道：hall 营业厅 / app / web / service 客服 / agent 代理商",
+    "from": ["header:X-Channel", "query:channel"],
+    "normalize": "lower",
+    "default": "app"
+  },
+  {
+    "name": "client_version",
+    "description": "客户端版本",
+    "from": ["header:X-Client-Version"]
+  },
+  {
+    "name": "tenant",
+    "description": "集团客户编码",
+    "from": ["header:X-Tenant", "jwt:tenant"],
+    "normalize": "upper"
+  },
+  {
+    "name": "persona",
+    "description": "演示身份标记（流量发生器与仿真页设置）",
+    "from": ["header:X-Persona"],
+    "default": "unknown"
+  },
+  {
+    "name": "stress",
+    "description": "全链路压测标记",
+    "from": ["header:X-Stress"],
+    "type": "bool"
+  },
+  {
+    "name": "ua",
+    "description": "User-Agent",
+    "from": ["header:User-Agent"]
+  }
+]
