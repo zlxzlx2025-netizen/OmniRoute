@@ -1,0 +1,118 @@
+/* OmniRoute 设计令牌
+ * 意象：光纤中传播的光。颜色只承载信息——每种颜色固定代表一类流量。
+ */
+:root {
+  /* 语义色：全站统一 */
+  --c-flow: #3fd0e0;     /* 普通流量 */
+  --c-vip: #f2b33d;      /* VIP */
+  --c-canary: #9b8cff;   /* 灰度 */
+  --c-error: #ff5a5f;    /* 错误 */
+  --c-ok: #4fd1a0;       /* 健康 */
+  --c-honeypot: #c77dba; /* 蜜罐 */
+  --c-newsys: #5aa9ff;   /* 新系统 */
+  --c-legacy: #8a9bb0;   /* 兼容池 */
+  --c-stress: #7bd389;   /* 压测 */
+
+  --font-ui: "PingFang SC", "HarmonyOS Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Source Han Sans SC", system-ui, sans-serif;
+  --font-num: "Barlow Condensed", "DIN Alternate", "Bahnschrift", var(--font-ui);
+  --font-latin: "Barlow", var(--font-ui);
+  --font-code: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+
+  --r-s: 6px;
+  --r-m: 10px;
+  --r-l: 16px;
+}
+
+/* 深色：监控大屏、分屏主舞台 */
+.theme-dark {
+  --bg: #0b1a2b;
+  --bg-deep: #07131f;
+  --panel: #102438;
+  --panel-2: #14304a;
+  --line: #1f3b57;
+  --line-soft: #183049;
+  --text: #e6f1fa;
+  --text-2: #9db4c8;
+  --text-3: #6d859b;
+  --accent: var(--c-flow);
+  color-scheme: dark;
+  background: var(--bg);
+  color: var(--text);
+}
+
+/* 浅色：控制台 */
+.theme-light {
+  --bg: #f3f6fa;
+  --panel: #ffffff;
+  --panel-2: #f7f9fc;
+  --line: #e1e7ef;
+  --line-soft: #edf1f6;
+  --text: #14213d;
+  --text-2: #4e5d78;
+  --text-3: #8592a8;
+  --accent: #1f4fd8;
+  --accent-soft: #e8eefc;
+  color-scheme: light;
+  background: var(--bg);
+  color: var(--text);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+}
+
+body {
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.num {
+  font-family: var(--font-num);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+}
+
+code,
+.code {
+  font-family: var(--font-code);
+  font-size: 0.92em;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

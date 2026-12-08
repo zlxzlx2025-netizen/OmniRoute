@@ -1,0 +1,51 @@
+{
+  "id": "s8-trace",
+  "order": 8,
+  "title": "请求决策链",
+  "summary": "任何一个请求，都能说清楚它为什么去了那台机器。",
+  "steps": [
+    {
+      "say": "VIP 号码办理：看完整决策链",
+      "detail": "提取了哪些字段、逐条比对了哪些规则、为什么选了这台实例",
+      "focus": [
+        "stream"
+      ],
+      "actions": [
+        {
+          "submit": {
+            "persona": "vip",
+            "api": "order"
+          }
+        }
+      ]
+    },
+    {
+      "say": "老客户端查账单：命中兜底规则，走兼容池",
+      "focus": [
+        "stream"
+      ],
+      "actions": [
+        {
+          "submit": {
+            "persona": "legacy",
+            "api": "bill"
+          }
+        }
+      ]
+    },
+    {
+      "say": "压测流量：染色后写入影子库，不污染生产数据",
+      "focus": [
+        "stream"
+      ],
+      "actions": [
+        {
+          "submit": {
+            "persona": "stress",
+            "api": "order"
+          }
+        }
+      ]
+    }
+  ]
+}

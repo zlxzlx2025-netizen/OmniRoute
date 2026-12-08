@@ -1,0 +1,85 @@
+{
+  "id": "s4-cutover",
+  "order": 4,
+  "title": "按地市割接",
+  "summary": "一次操作把一个地市切到新系统，有问题一键切回。",
+  "steps": [
+    {
+      "say": "苏州已割接到新系统，南京还在老系统",
+      "focus": [
+        "rules",
+        "stream"
+      ],
+      "actions": [
+        {
+          "submit": {
+            "persona": "suzhou",
+            "api": "package"
+          }
+        },
+        {
+          "wait": 800
+        },
+        {
+          "submit": {
+            "persona": "nanjing",
+            "api": "package"
+          }
+        }
+      ]
+    },
+    {
+      "say": "一次操作：把南京加入割接名单",
+      "detail": "只改数据集，不改规则、不重启",
+      "focus": [
+        "rules",
+        "events"
+      ],
+      "actions": [
+        {
+          "dataset_add": {
+            "name": "cutover_cities",
+            "items": [
+              "南京"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "say": "南京用户再办理：已经走新系统",
+      "focus": [
+        "stream",
+        "rules"
+      ],
+      "actions": [
+        {
+          "wait": 800
+        },
+        {
+          "submit": {
+            "persona": "nanjing",
+            "api": "order"
+          }
+        }
+      ]
+    },
+    {
+      "say": "如有问题，一键切回",
+      "focus": [
+        "rules",
+        "events"
+      ],
+      "actions": [
+        {
+          "dataset_remove": {
+            "name": "cutover_cities",
+            "items": [
+              "南京"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -60,8 +60,9 @@ type Persona struct {
 
 // Generator 是流量发生器。
 type Generator struct {
-	mu   sync.RWMutex
-	spec Spec
+	mu      sync.RWMutex
+	spec    Spec
+	initial Spec // 启动时的配置，用于恢复现场
 
 	client *http.Client
 	sem    chan struct{}
@@ -85,9 +86,12 @@ func Run(ctx context.Context, opts Options) error {
 	if spec.MaxInflight <= 0 {
 		spec.MaxInflight = 500
 	}
+	initial := spec
+	initial.Personas = append([]Persona(nil), spec.Personas...)
 	g := &Generator{
-		spec: spec,
-		sem:  make(chan struct{}, spec.MaxInflight),
+		spec:    spec,
+		initial: initial,
+		sem:     make(chan struct{}, spec.MaxInflight),
 		client: &http.Client{
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
@@ -326,12 +330,17 @@ func (g *Generator) mux() http.Handler {
 			Enabled *bool          `json:"enabled"`
 			QPS     *float64       `json:"qps"`
 			Mix     map[string]int `json:"mix"`
+			Reset   bool           `json:"reset"`
 		}
 		if err := httpx.Decode(r, &req); err != nil {
 			httpx.Error(w, 400, "%v", err)
 			return
 		}
 		g.mu.Lock()
+		if req.Reset {
+			g.spec.Enabled, g.spec.QPS = g.initial.Enabled, g.initial.QPS
+			g.spec.Personas = append([]Persona(nil), g.initial.Personas...)
+		}
 		if req.Enabled != nil {
 			g.spec.Enabled = *req.Enabled
 		}

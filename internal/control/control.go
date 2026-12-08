@@ -47,6 +47,7 @@ type Server struct {
 	opts  Options
 	store *Store
 	rep   *trace.Reporter
+	demo  demoState
 }
 
 // Run 启动控制面。
@@ -125,6 +126,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/replay-check", s.replayCheck)
 	s.registerReleaseRoutes(mux)
 	s.registerTemplateRoutes(mux)
+	s.registerDemoRoutes(mux)
 
 	// 数据集
 	mux.HandleFunc("GET /api/datasets", s.listDatasets)

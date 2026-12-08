@@ -1,0 +1,61 @@
+{
+  "id": "s5-honeypot",
+  "order": 5,
+  "title": "爬虫进蜜罐",
+  "summary": "识别爬虫后不直接封禁，静默送到假数据池，消耗对方成本。",
+  "steps": [
+    {
+      "say": "爬虫流量混在正常流量里",
+      "detail": "把爬虫占比调高一些",
+      "focus": [
+        "rules",
+        "kpi"
+      ],
+      "actions": [
+        {
+          "loadgen": {
+            "mix": {
+              "crawler": 15
+            }
+          }
+        }
+      ]
+    },
+    {
+      "say": "命中「爬虫送入蜜罐」：不报错、不封禁",
+      "detail": "返回结构相同的假数据，并拖慢 1 秒以上",
+      "focus": [
+        "rules",
+        "kpi",
+        "heatmap"
+      ],
+      "actions": [
+        {
+          "wait": 2000
+        }
+      ]
+    },
+    {
+      "say": "对方察觉不到已被识别，换 IP 也没用",
+      "detail": "新的爬虫特征出现时，用「UA 特征送入蜜罐」模板几十秒就能加上",
+      "focus": [
+        "rules"
+      ]
+    },
+    {
+      "say": "恢复现场",
+      "focus": [
+        "rules"
+      ],
+      "actions": [
+        {
+          "loadgen": {
+            "mix": {
+              "crawler": 3
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

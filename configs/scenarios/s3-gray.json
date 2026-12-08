@@ -1,0 +1,64 @@
+{
+  "id": "s3-gray",
+  "order": 3,
+  "title": "灰故障自愈",
+  "summary": "实例没挂但变慢，传统健康检查发现不了，流量自动绕开。",
+  "steps": [
+    {
+      "say": "灰故障：默认池随机 5% 的实例变慢 400 毫秒，但不报错",
+      "detail": "健康检查只看「活没活着」，发现不了这种问题",
+      "focus": [
+        "heatmap"
+      ],
+      "actions": [
+        {
+          "fault": {
+            "selector": "pool == 'default'",
+            "percent": 5,
+            "latency_ms": 400,
+            "reason": "灰故障"
+          }
+        }
+      ]
+    },
+    {
+      "say": "P2C + EWMA：每次随机挑两台，选更快的那台",
+      "detail": "变慢的实例自然分不到流量；把热力图切到「延迟」看得更清楚",
+      "focus": [
+        "heatmap",
+        "traffic"
+      ],
+      "actions": [
+        {
+          "wait": 3000
+        }
+      ]
+    },
+    {
+      "say": "办理一笔，看负载均衡怎么选",
+      "detail": "主舞台下方会显示被比较的两台实例和各自的打分",
+      "focus": [
+        "stream"
+      ],
+      "actions": [
+        {
+          "submit": {
+            "persona": "normal",
+            "api": "package"
+          }
+        }
+      ]
+    },
+    {
+      "say": "恢复现场",
+      "focus": [
+        "heatmap"
+      ],
+      "actions": [
+        {
+          "fault_reset": true
+        }
+      ]
+    }
+  ]
+}

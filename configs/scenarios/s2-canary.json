@@ -1,0 +1,86 @@
+{
+  "id": "s2-canary",
+  "order": 2,
+  "title": "灰度自动回滚",
+  "summary": "灰度新版本出问题，几秒内自动回滚，无需人工介入。",
+  "steps": [
+    {
+      "say": "订单服务 v2 开始灰度：先放 5% 的号码",
+      "detail": "按号码确定性分桶：同一号码始终落在同一版本；VIP 号码不参与灰度",
+      "focus": [
+        "canary",
+        "rules"
+      ],
+      "actions": [
+        {
+          "release_weight": {
+            "id": "order-v2",
+            "weight": 5
+          }
+        }
+      ]
+    },
+    {
+      "say": "扩大到 20%",
+      "detail": "灰度池与基线池的错误率、延迟同屏对比",
+      "focus": [
+        "canary",
+        "traffic"
+      ],
+      "actions": [
+        {
+          "release_weight": {
+            "id": "order-v2",
+            "weight": 20
+          }
+        }
+      ]
+    },
+    {
+      "say": "模拟 v2 有缺陷：灰度池 40% 的请求出错",
+      "focus": [
+        "canary",
+        "events"
+      ],
+      "actions": [
+        {
+          "fault": {
+            "selector": "pool == 'canary'",
+            "error_rate": 0.4,
+            "reason": "灰度版本缺陷"
+          }
+        }
+      ]
+    },
+    {
+      "say": "系统对比灰度与同时段基线，越过阈值自动回滚",
+      "detail": "回滚原因写在事件时间线里；比例自动归零",
+      "focus": [
+        "canary",
+        "events"
+      ],
+      "actions": [
+        {
+          "wait": 6000
+        }
+      ]
+    },
+    {
+      "say": "恢复现场",
+      "focus": [
+        "canary"
+      ],
+      "actions": [
+        {
+          "fault_reset": true
+        },
+        {
+          "release_weight": {
+            "id": "order-v2",
+            "weight": 0
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 package control
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/zlxzlx2025-netizen/omniroute/pkg/config"
@@ -103,5 +104,30 @@ func TestRollbackReason(t *testing.T) {
 	}
 	if rollbackReason(ar, poolStat{Count: 100, P99Ms: 400}, poolStat{Count: 1000, P99Ms: 50}) == "" {
 		t.Fatal("latency spike should roll back")
+	}
+}
+
+// 9 个剧本都能加载，且每一步都有讲解词。
+func TestScenariosLoad(t *testing.T) {
+	s := &Server{opts: Options{ConfigDir: "../../configs"}}
+	list := s.loadScenarios()
+	if len(list) != 9 {
+		t.Fatalf("scenarios=%d, want 9", len(list))
+	}
+	for i, sc := range list {
+		if sc.Order != i+1 {
+			t.Fatalf("scenario %s order=%d", sc.ID, sc.Order)
+		}
+		var steps []struct {
+			Say string `json:"say"`
+		}
+		if err := json.Unmarshal(sc.Steps, &steps); err != nil || len(steps) == 0 {
+			t.Fatalf("scenario %s steps invalid: %v", sc.ID, err)
+		}
+		for _, st := range steps {
+			if st.Say == "" {
+				t.Fatalf("scenario %s has a step without narration", sc.ID)
+			}
+		}
 	}
 }

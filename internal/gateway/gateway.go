@@ -125,10 +125,11 @@ func (g *Gateway) onConfig(event string, data []byte) {
 	}
 }
 
-// background 定期刷新恐慌模式，并把熔断事件按秒汇总上报。
+// background 定期刷新恐慌模式，并把熔断事件每 5 秒汇总上报一次，避免刷屏。
 func (g *Gateway) background(ctx context.Context) {
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	tickN := 0
 	for {
 		select {
 		case <-ctx.Done():
@@ -141,6 +142,10 @@ func (g *Gateway) background(ctx context.Context) {
 						Data:  map[string]any{"pool": pool}})
 				}
 			}
+			tickN++
+			if tickN%5 != 0 {
+				continue
+			}
 			g.ejectMu.Lock()
 			ids := g.ejected
 			g.ejected = nil
@@ -148,7 +153,7 @@ func (g *Gateway) background(ctx context.Context) {
 			if len(ids) > 0 {
 				sort.Strings(ids)
 				g.rep.Event(trace.Event{Type: "circuit_open", Level: "warn", Source: "gateway",
-					Title: fmt.Sprintf("被动熔断：摘除 %d 个连续出错的实例", len(ids)),
+					Title: fmt.Sprintf("被动熔断：近 5 秒摘除 %d 个连续出错的实例", len(ids)),
 					Data:  map[string]any{"count": len(ids), "sample": ids[:min(len(ids), 10)]}})
 			}
 		}
