@@ -1,0 +1,122 @@
+[
+  {
+    "id": "maintenance-window",
+    "name": "割接维护窗口",
+    "description": "维护期间办理类请求返回维护提示，查询类请求不受影响",
+    "kind": "route",
+    "priority": 1500,
+    "enabled": false,
+    "match": "req.method == 'POST' && req.path.startsWith('/api/order')",
+    "action": { "reject": { "status": 503, "body": "系统维护中，请稍后办理" } },
+    "tags": ["系统"]
+  },
+  {
+    "id": "global-ratelimit",
+    "name": "全局限流",
+    "description": "大促或故障时保护后端，VIP 号码可豁免",
+    "kind": "modifier",
+    "priority": 1000,
+    "enabled": false,
+    "match": "true",
+    "action": { "ratelimit": { "qps": 200, "burst": 50 } },
+    "tags": ["系统"]
+  },
+  {
+    "id": "vip-guarantee",
+    "name": "VIP 号码保障",
+    "description": "VIP 号码走专属保障池：不进灰度、不限流、不受故障注入影响，失败自动重试",
+    "kind": "route",
+    "priority": 900,
+    "enabled": true,
+    "match": "msisdn in ds.vip_numbers",
+    "action": {
+      "target": { "pool": "vip" },
+      "lb": "p2c_ewma",
+      "lane": "vip",
+      "skip": ["ratelimit", "fault", "canary", "mirror"]
+    },
+    "policy": { "timeout_ms": 3000, "retry": { "max": 2, "on_5xx": true, "budget": 0.5 } },
+    "fallback": { "pool": "default" },
+    "tags": ["保障"]
+  },
+  {
+    "id": "crawler-honeypot",
+    "name": "爬虫送入蜜罐",
+    "description": "疑似爬虫不直接拒绝，而是静默送到假数据池并拖慢响应，消耗对方成本",
+    "kind": "route",
+    "priority": 850,
+    "enabled": true,
+    "match": "ua.matches('(?i)(python-requests|curl/|scrapy|spider|crawler|bot)')",
+    "action": { "target": { "pool": "honeypot" }, "lb": "random", "tags": ["crawler"] },
+    "tags": ["安全"]
+  },
+  {
+    "id": "stress-shadow",
+    "name": "全链路压测染色",
+    "description": "带压测标记的请求打上 stress 泳道，下游写入影子库，不污染生产数据",
+    "kind": "modifier",
+    "priority": 820,
+    "enabled": true,
+    "match": "stress",
+    "action": { "lane": "stress", "tags": ["stress"] },
+    "tags": ["运维"]
+  },
+  {
+    "id": "key-tenant",
+    "name": "重点集团客户专属机型",
+    "description": "重点集团客户固定在默认池的高配机型上，避免和普通流量争抢",
+    "kind": "route",
+    "priority": 700,
+    "enabled": true,
+    "match": "tenant in ds.key_tenants",
+    "action": { "target": { "selector": "pool == 'default' && machine == 'c6.2xlarge'" }, "lb": "p2c_ewma" },
+    "fallback": { "pool": "default" },
+    "tags": ["业务"]
+  },
+  {
+    "id": "legacy-client",
+    "name": "老客户端兜底",
+    "description": "5.0 以下的老版本客户端路由到兼容池，主集群不用再兼容旧协议",
+    "kind": "route",
+    "priority": 500,
+    "enabled": true,
+    "match": "client_version != '' && ver(client_version) < ver('5.0.0')",
+    "action": { "target": { "pool": "legacy" }, "lb": "round_robin" },
+    "fallback": { "pool": "default" },
+    "tags": ["业务"]
+  },
+  {
+    "id": "city-cutover",
+    "name": "按地市割接",
+    "description": "已割接地市的号码路由到新系统，其余仍走老系统；在数据集 cutover_cities 中增删地市即可切换",
+    "kind": "route",
+    "priority": 400,
+    "enabled": true,
+    "match": "city in ds.cutover_cities",
+    "action": { "target": { "pool": "newsys" }, "lb": "p2c_ewma" },
+    "fallback": { "pool": "default" },
+    "tags": ["割接"]
+  },
+  {
+    "id": "bill-affinity",
+    "name": "账单查询缓存亲和",
+    "description": "同一号码的账单查询固定落在同一实例（Maglev 一致性哈希），提高本地缓存命中率",
+    "kind": "route",
+    "priority": 300,
+    "enabled": true,
+    "match": "req.path.startsWith('/api/bill')",
+    "action": { "target": { "pool": "default" }, "lb": "maglev", "hash_key": "msisdn" },
+    "tags": ["业务"]
+  },
+  {
+    "id": "default",
+    "name": "默认路由",
+    "description": "其余请求进入默认池，按 P2C + EWMA 自动避开变慢的实例",
+    "kind": "route",
+    "priority": 0,
+    "enabled": true,
+    "match": "true",
+    "action": { "target": { "pool": "default" }, "lb": "p2c_ewma" },
+    "tags": ["兜底"]
+  }
+]

@@ -1,0 +1,8 @@
+{
+  "name": "key_tenants",
+  "type": "set",
+  "description": "重点保障的集团客户编码",
+  "items": [
+    "ENT-1001"
+  ]
+}

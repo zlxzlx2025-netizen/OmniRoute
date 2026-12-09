@@ -1,0 +1,74 @@
+{
+  "host": "127.0.0.1",
+  "base_port": 20000,
+  "pools": [
+    {
+      "name": "default",
+      "description": "默认池",
+      "count": 1800,
+      "zones": ["az1", "az2", "az3"],
+      "versions": ["v1"],
+      "machines": ["c6.large", "c6.xlarge", "c6.2xlarge"],
+      "latency_ms": [8, 25],
+      "capacity": 40
+    },
+    {
+      "name": "newsys",
+      "description": "割接新系统",
+      "count": 100,
+      "zones": ["az1", "az2"],
+      "versions": ["v2"],
+      "machines": ["c7.xlarge"],
+      "latency_ms": [6, 18],
+      "capacity": 50
+    },
+    {
+      "name": "vip",
+      "description": "VIP 保障池",
+      "count": 40,
+      "zones": ["az1", "az2"],
+      "versions": ["v1"],
+      "machines": ["m7.2xlarge"],
+      "latency_ms": [4, 10],
+      "capacity": 80
+    },
+    {
+      "name": "legacy",
+      "description": "老客户端兼容池",
+      "count": 30,
+      "zones": ["az3"],
+      "versions": ["v0"],
+      "machines": ["c5.large"],
+      "latency_ms": [15, 40],
+      "capacity": 30
+    },
+    {
+      "name": "canary",
+      "description": "灰度版本",
+      "count": 20,
+      "zones": ["az1", "az2"],
+      "versions": ["v2"],
+      "machines": ["c7.xlarge"],
+      "latency_ms": [6, 18],
+      "capacity": 50
+    },
+    {
+      "name": "honeypot",
+      "description": "蜜罐（假数据、慢响应）",
+      "count": 10,
+      "zones": ["az3"],
+      "versions": ["v1"],
+      "machines": ["t3.small"],
+      "latency_ms": [5, 10],
+      "capacity": 100,
+      "tarpit_ms": [800, 1500],
+      "fake": true
+    }
+  ],
+  "db": [
+    { "name": "primary", "role": "primary", "latency_ms": [3, 8] },
+    { "name": "replica-1", "role": "replica", "latency_ms": [2, 6] },
+    { "name": "replica-2", "role": "replica", "latency_ms": [2, 6] },
+    { "name": "shadow", "role": "shadow", "latency_ms": [2, 6] }
+  ]
+}

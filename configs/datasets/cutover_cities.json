@@ -1,0 +1,8 @@
+{
+  "name": "cutover_cities",
+  "type": "set",
+  "description": "已割接到新系统的地市",
+  "items": [
+    "苏州"
+  ]
+}

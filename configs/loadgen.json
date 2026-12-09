@@ -1,0 +1,66 @@
+{
+  "target": "http://127.0.0.1:8080",
+  "enabled": true,
+  "qps": 300,
+  "max_inflight": 600,
+  "apis": [
+    { "method": "GET", "path": "/api/package/list", "weight": 40 },
+    { "method": "GET", "path": "/api/user/profile", "weight": 20 },
+    { "method": "GET", "path": "/api/bill/query", "weight": 28 },
+    { "method": "POST", "path": "/api/order/submit", "weight": 12 }
+  ],
+  "personas": [
+    {
+      "name": "normal",
+      "label": "普通用户",
+      "weight": 78,
+      "prefixes": ["1391001", "1391002", "1391003", "1381001", "1381002", "1371001", "1361001", "1361002", "1351001", "1341001"],
+      "channels": ["app", "app", "web", "hall", "service"],
+      "client_versions": ["5.2.0", "5.6.3", "6.0.1", "6.1.0"]
+    },
+    {
+      "name": "vip",
+      "label": "VIP 号码",
+      "weight": 4,
+      "numbers": [
+        "13900000001", "13900000002", "13900000003", "13900000004", "13900000005",
+        "13900000006", "13900000007", "13900000008", "13900000009", "13900000010"
+      ],
+      "channels": ["app", "hall"],
+      "client_versions": ["6.1.0"]
+    },
+    {
+      "name": "legacy",
+      "label": "老客户端",
+      "weight": 6,
+      "prefixes": ["1381001", "1361001", "1351001"],
+      "client_versions": ["4.2.0", "4.8.3"],
+      "user_agents": ["Mozilla/5.0 (Linux; Android 8.1) OmniApp/4.8"]
+    },
+    {
+      "name": "crawler",
+      "label": "爬虫",
+      "weight": 3,
+      "prefixes": ["1700000"],
+      "user_agents": ["python-requests/2.31.0", "Scrapy/2.11 (+https://scrapy.org)", "curl/8.4.0"],
+      "channels": ["web"]
+    },
+    {
+      "name": "enterprise",
+      "label": "集团客户",
+      "weight": 6,
+      "prefixes": ["1371001", "1391001"],
+      "tenants": ["ENT-1001", "ENT-2002"],
+      "channels": ["web", "agent"],
+      "client_versions": ["6.0.1"]
+    },
+    {
+      "name": "stress",
+      "label": "压测流量",
+      "weight": 3,
+      "prefixes": ["1990000"],
+      "stress": true,
+      "client_versions": ["6.1.0"]
+    }
+  ]
+}
