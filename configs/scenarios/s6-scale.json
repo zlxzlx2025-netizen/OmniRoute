@@ -1,0 +1,53 @@
+{
+  "id": "s6-scale",
+  "order": 6,
+  "title": "扩缩容不抖动",
+  "summary": "500 台实例同时上下线，路由不重建，延迟平稳。",
+  "steps": [
+    {
+      "say": "默认池扩容 500 台",
+      "detail": "新实例监听真实端口，注册后自动纳入",
+      "focus": [
+        "heatmap",
+        "kpi"
+      ],
+      "actions": [
+        {
+          "scale": {
+            "pool": "default",
+            "delta": 500
+          }
+        }
+      ]
+    },
+    {
+      "say": "路由规则不重建，实例统计沿用，延迟曲线平稳",
+      "focus": [
+        "traffic",
+        "kpi"
+      ],
+      "actions": [
+        {
+          "wait": 3000
+        }
+      ]
+    },
+    {
+      "say": "再缩容 500 台：优雅下线",
+      "detail": "在途请求处理完再退出，错误率保持为零",
+      "focus": [
+        "heatmap",
+        "traffic",
+        "kpi"
+      ],
+      "actions": [
+        {
+          "scale": {
+            "pool": "default",
+            "delta": -500
+          }
+        }
+      ]
+    }
+  ]
+}

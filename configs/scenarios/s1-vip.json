@@ -1,0 +1,111 @@
+{
+  "id": "s1-vip",
+  "order": 1,
+  "title": "VIP 号码保障",
+  "summary": "故障和限流同时发生时，VIP 号码依然畅通。",
+  "steps": [
+    {
+      "say": "一切正常：默认池 1800 台实例健康，背景流量约 300 QPS",
+      "detail": "先用普通用户办理一笔，看请求怎么走",
+      "focus": [
+        "kpi",
+        "heatmap"
+      ],
+      "actions": [
+        {
+          "submit": {
+            "persona": "normal",
+            "api": "order"
+          }
+        }
+      ]
+    },
+    {
+      "say": "VIP 号码办理：命中「VIP 号码保障」，走专属保障池",
+      "detail": "号码不管写在请求头、请求体，还是带 +86 前缀，都能识别",
+      "focus": [
+        "stream",
+        "rules"
+      ],
+      "actions": [
+        {
+          "submit": {
+            "persona": "vip",
+            "api": "order"
+          }
+        }
+      ]
+    },
+    {
+      "say": "制造混乱：默认池全部实例出错，同时开启全局限流",
+      "detail": "模拟大面积故障叠加大促限流",
+      "focus": [
+        "heatmap",
+        "kpi",
+        "events"
+      ],
+      "actions": [
+        {
+          "fault": {
+            "selector": "pool == 'default'",
+            "error_rate": 1,
+            "reason": "默认池大面积故障"
+          }
+        },
+        {
+          "rule_enable": "global-ratelimit"
+        }
+      ]
+    },
+    {
+      "say": "普通用户再办理：失败或被限流",
+      "focus": [
+        "kpi",
+        "stream"
+      ],
+      "actions": [
+        {
+          "wait": 2500
+        },
+        {
+          "submit": {
+            "persona": "normal",
+            "api": "order"
+          }
+        }
+      ]
+    },
+    {
+      "say": "VIP 号码再办理：不受故障和限流影响，照常成功",
+      "detail": "VIP 规则豁免限流、灰度和故障注入，并且失败自动重试",
+      "focus": [
+        "kpi",
+        "stream"
+      ],
+      "actions": [
+        {
+          "submit": {
+            "persona": "vip",
+            "api": "order"
+          }
+        }
+      ]
+    },
+    {
+      "say": "恢复现场",
+      "detail": "关闭全局限流，恢复全部故障",
+      "focus": [
+        "kpi",
+        "heatmap"
+      ],
+      "actions": [
+        {
+          "rule_disable": "global-ratelimit"
+        },
+        {
+          "fault_reset": true
+        }
+      ]
+    }
+  ]
+}

@@ -339,7 +339,7 @@ func (o *Observer) Trace(id string) (*Trace, bool) {
 func (o *Observer) Traces(limit int, heroOnly bool, rule, persona string) []TraceSummary {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	var out []TraceSummary
+	out := []TraceSummary{}
 	for i := len(o.traceOrder) - 1; i >= 0 && len(out) < limit; i-- {
 		t := o.traces[o.traceOrder[i]]
 		if t == nil || (heroOnly && !t.Hero) {
@@ -377,7 +377,7 @@ func summarizeTrace(t *Trace) TraceSummary {
 func (o *Observer) Events(limit int, since int64) []trace.Event {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	var out []trace.Event
+	out := []trace.Event{}
 	for i := len(o.events) - 1; i >= 0 && len(out) < limit; i-- {
 		if o.events[i].TS <= since {
 			break
