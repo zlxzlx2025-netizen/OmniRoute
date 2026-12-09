@@ -24,6 +24,11 @@ func LoadDir(dir string) (*Snapshot, error) {
 	if err := readJSON(filepath.Join(dir, "rules.json"), &s.Rules); err != nil {
 		return nil, err
 	}
+	if _, err := os.Stat(filepath.Join(dir, "releases.json")); err == nil {
+		if err := readJSON(filepath.Join(dir, "releases.json"), &s.Releases); err != nil {
+			return nil, err
+		}
+	}
 	files, _ := filepath.Glob(filepath.Join(dir, "datasets", "*.json"))
 	sort.Strings(files)
 	for _, f := range files {

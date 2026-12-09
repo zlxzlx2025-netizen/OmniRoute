@@ -1,6 +1,7 @@
 package decision
 
 import (
+	"fmt"
 	"net/http/httptest"
 	"testing"
 
@@ -119,5 +120,48 @@ func BenchmarkDecide(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		e.Decide(in)
+	}
+}
+
+func TestCanaryRelease(t *testing.T) {
+	s := snapshot()
+	s.Releases = []config.Release{{
+		ID: "r1", Name: "订单 v2", BaselinePool: "default", CanaryPool: "canary", Status: config.ReleaseRunning,
+		Strategy: config.Strategy{Type: "weight", Weight: 30, Salt: "s1", Exclude: "msisdn == '13800000000'"},
+	}}
+	e, errs := New(s)
+	if len(errs) > 0 {
+		t.Fatal(errs)
+	}
+	hits := 0
+	for i := 0; i < 2000; i++ {
+		d := decide(t, e, map[string]string{"X-MSISDN": fmt.Sprintf("1381%07d", i)})
+		if d.Release == nil {
+			t.Fatal("release step missing")
+		}
+		if d.Release.Hit {
+			hits++
+			if d.Target.Pool != "canary" || d.Lane != "canary" {
+				t.Fatalf("canary target wrong: %+v", d.Target)
+			}
+		}
+	}
+	if hits < 500 || hits > 700 {
+		t.Fatalf("canary hits=%d, want about 600 (30%%)", hits)
+	}
+	// 同一号码结果稳定
+	a := decide(t, e, map[string]string{"X-MSISDN": "13810000042"}).Release.Hit
+	for i := 0; i < 10; i++ {
+		if decide(t, e, map[string]string{"X-MSISDN": "13810000042"}).Release.Hit != a {
+			t.Fatal("bucketing not deterministic")
+		}
+	}
+	// 排除名单不进灰度
+	if d := decide(t, e, map[string]string{"X-MSISDN": "13800000000"}); d.Release.Hit {
+		t.Fatal("excluded number entered canary")
+	}
+	// VIP 规则豁免灰度（其目标也不是基线池）
+	if d := decide(t, e, map[string]string{"X-MSISDN": "13900000001"}); d.Release != nil {
+		t.Fatal("vip should not be affected")
 	}
 }

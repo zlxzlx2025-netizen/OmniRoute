@@ -46,21 +46,27 @@ func (t *TopologySpec) Generate() []config.Instance {
 	}
 	port := t.BasePort
 	var out []config.Instance
-	for _, p := range t.Pools {
-		for i := 0; i < p.Count; i++ {
-			zone := pick(p.Zones, i, "az1")
-			out = append(out, config.Instance{
-				ID:      fmt.Sprintf("%s-%s-%04d", p.Name, zone, i+1),
-				Addr:    fmt.Sprintf("%s:%d", host, port),
-				Pool:    p.Name,
-				Zone:    zone,
-				Version: pick(p.Versions, i/len(orDefault(p.Zones)), "v1"),
-				Machine: pick(p.Machines, i/7, "c6.large"),
-			})
+	for i := range t.Pools {
+		p := &t.Pools[i]
+		for k := 0; k < p.Count; k++ {
+			out = append(out, makeInstance(p, k, host, port))
 			port++
 		}
 	}
 	return out
+}
+
+// makeInstance 生成池中第 idx 个实例（从 0 开始）。
+func makeInstance(p *PoolSpec, idx int, host string, port int) config.Instance {
+	zone := pick(p.Zones, idx, "az1")
+	return config.Instance{
+		ID:      fmt.Sprintf("%s-%s-%04d", p.Name, zone, idx+1),
+		Addr:    fmt.Sprintf("%s:%d", host, port),
+		Pool:    p.Name,
+		Zone:    zone,
+		Version: pick(p.Versions, idx/len(orDefault(p.Zones)), "v1"),
+		Machine: pick(p.Machines, idx/7, "c6.large"),
+	}
 }
 
 func pick(xs []string, i int, def string) string {

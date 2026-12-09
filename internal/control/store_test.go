@@ -60,3 +60,48 @@ func TestMutateValidatesAndRollback(t *testing.T) {
 		t.Fatalf("versions=%d", len(s.Versions()))
 	}
 }
+
+// 每个模板用默认参数都能渲染出合法规则。
+func TestTemplatesRender(t *testing.T) {
+	s := &Server{opts: Options{ConfigDir: "../../configs"}}
+	tpls := s.loadTemplates()
+	if len(tpls) < 15 {
+		t.Fatalf("only %d templates", len(tpls))
+	}
+	for _, tp := range tpls {
+		tp := tp
+		r, err := renderTemplate(&tp, nil)
+		if err != nil {
+			t.Errorf("template %s: %v", tp.ID, err)
+			continue
+		}
+		if r.Name == "" || r.Match == "" {
+			t.Errorf("template %s rendered empty rule", tp.ID)
+		}
+	}
+	// 参数里的单引号不会破坏表达式
+	for _, tp := range tpls {
+		if tp.ID == "city-route" {
+			r, err := renderTemplate(&tp, map[string]string{"city": "O'Brien"})
+			if err != nil || r.Match != `city == 'O\'Brien'` {
+				t.Fatalf("quote escaping: %v %q", err, r.Match)
+			}
+		}
+	}
+}
+
+func TestRollbackReason(t *testing.T) {
+	ar := &config.AutoRollback{Enabled: true, ErrorRateRatio: 3, MinErrorRate: 0.03, P99Ratio: 2, MinSamples: 50}
+	if rollbackReason(ar, poolStat{Count: 10, ErrorRate: 0.9}, poolStat{}) != "" {
+		t.Fatal("too few samples should not roll back")
+	}
+	if rollbackReason(ar, poolStat{Count: 100, ErrorRate: 0.02, P99Ms: 40}, poolStat{Count: 1000, ErrorRate: 0.01, P99Ms: 30}) != "" {
+		t.Fatal("healthy canary should not roll back")
+	}
+	if rollbackReason(ar, poolStat{Count: 100, ErrorRate: 0.3}, poolStat{Count: 1000, ErrorRate: 0.01}) == "" {
+		t.Fatal("error spike should roll back")
+	}
+	if rollbackReason(ar, poolStat{Count: 100, P99Ms: 400}, poolStat{Count: 1000, P99Ms: 50}) == "" {
+		t.Fatal("latency spike should roll back")
+	}
+}

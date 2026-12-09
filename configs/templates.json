@@ -1,0 +1,849 @@
+[
+  {
+    "id": "list-guarantee",
+    "name": "名单号码保障",
+    "category": "号码身份",
+    "description": "名单内的号码走保障池，不限流、不进灰度、不受故障注入影响",
+    "example": "把重要客户的号码放进名单，故障时他们依然畅通",
+    "params": [
+      {
+        "key": "dataset",
+        "label": "名单数据集",
+        "type": "string",
+        "default": "vip_numbers"
+      },
+      {
+        "key": "pool",
+        "label": "保障池",
+        "type": "pool",
+        "default": "vip",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "名单号码保障（{{dataset}}）",
+      "kind": "route",
+      "priority": 900,
+      "match": "msisdn in ds.{{dataset}}",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        },
+        "lb": "p2c_ewma",
+        "lane": "vip",
+        "skip": [
+          "ratelimit",
+          "fault",
+          "canary",
+          "mirror"
+        ]
+      },
+      "policy": {
+        "retry": {
+          "max": 2,
+          "on_5xx": true
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "number-prefix",
+    "name": "号段路由",
+    "category": "号码身份",
+    "description": "以指定号段开头的号码路由到指定池",
+    "example": "物联网卡号段、某个虚拟运营商号段单独处理",
+    "params": [
+      {
+        "key": "prefix",
+        "label": "号段前缀",
+        "type": "string",
+        "default": "1391002"
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "newsys",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "号段 {{prefix}} → {{pool}}",
+      "kind": "route",
+      "priority": 600,
+      "match": "msisdn.startsWith('{{prefix}}')",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "city-route",
+    "name": "地市路由",
+    "category": "地域渠道",
+    "description": "按号码归属地市（查号段表）路由",
+    "example": "某个地市先割接到新系统",
+    "params": [
+      {
+        "key": "city",
+        "label": "地市",
+        "type": "city",
+        "default": "南京"
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "newsys",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "{{city}}号码 → {{pool}}",
+      "kind": "route",
+      "priority": 450,
+      "match": "city == '{{city}}'",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "province-channel",
+    "name": "省份 + 渠道",
+    "category": "地域渠道",
+    "description": "指定省份、指定渠道的请求路由到指定池",
+    "example": "浙江的营业厅渠道单独走一套实例",
+    "params": [
+      {
+        "key": "province",
+        "label": "省份",
+        "type": "string",
+        "default": "浙江"
+      },
+      {
+        "key": "channel",
+        "label": "渠道",
+        "type": "select",
+        "default": "hall",
+        "options": [
+          "hall",
+          "app",
+          "web",
+          "service",
+          "agent"
+        ]
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "newsys",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "{{province}} {{channel}} 渠道 → {{pool}}",
+      "kind": "route",
+      "priority": 460,
+      "match": "province == '{{province}}' && channel == '{{channel}}'",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "time-window",
+    "name": "时间窗口路由",
+    "category": "时间",
+    "description": "每天指定时段内的请求路由到指定池",
+    "example": "凌晨批处理时段把查询流量切到从库或低成本实例",
+    "params": [
+      {
+        "key": "start_hour",
+        "label": "开始（时）",
+        "type": "number",
+        "default": "1"
+      },
+      {
+        "key": "end_hour",
+        "label": "结束（时）",
+        "type": "number",
+        "default": "5"
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "legacy",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "{{start_hour}} 点到 {{end_hour}} 点 → {{pool}}",
+      "kind": "route",
+      "priority": 350,
+      "match": "now.hour >= {{start_hour}} && now.hour < {{end_hour}}",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "client-version",
+    "name": "客户端版本兜底",
+    "category": "客户端",
+    "description": "低于指定版本的客户端路由到兼容池",
+    "example": "老版本 App 走兼容层，主集群不再兼容旧协议",
+    "params": [
+      {
+        "key": "version",
+        "label": "最低版本",
+        "type": "string",
+        "default": "5.0.0"
+      },
+      {
+        "key": "pool",
+        "label": "兼容池",
+        "type": "pool",
+        "default": "legacy",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "{{version}} 以下客户端 → {{pool}}",
+      "kind": "route",
+      "priority": 500,
+      "match": "client_version != '' && ver(client_version) < ver('{{version}}')",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        },
+        "lb": "round_robin"
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "ua-honeypot",
+    "name": "UA 特征送入蜜罐",
+    "category": "安全",
+    "description": "User-Agent 命中正则的请求静默送入蜜罐",
+    "example": "新出现的爬虫特征，几十秒内拦截",
+    "params": [
+      {
+        "key": "pattern",
+        "label": "UA 正则",
+        "type": "string",
+        "default": "(?i)(headless|phantom)",
+        "help": "RE2 正则，(?i) 表示忽略大小写"
+      },
+      {
+        "key": "pool",
+        "label": "蜜罐池",
+        "type": "pool",
+        "default": "honeypot",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "UA 匹配 {{pattern}} → 蜜罐",
+      "kind": "route",
+      "priority": 860,
+      "match": "ua.matches('{{pattern}}')",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        },
+        "lb": "random"
+      }
+    }
+  },
+  {
+    "id": "ip-cidr",
+    "name": "来源网段路由",
+    "category": "安全",
+    "description": "来自指定网段的请求路由到指定池",
+    "example": "合作方专线、内网测试来源单独处理",
+    "params": [
+      {
+        "key": "cidr",
+        "label": "网段",
+        "type": "string",
+        "default": "10.0.0.0/8"
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "newsys",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "来源 {{cidr}} → {{pool}}",
+      "kind": "route",
+      "priority": 650,
+      "match": "in_cidr(req.ip, '{{cidr}}')",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "tenant-pool",
+    "name": "集团客户专属",
+    "category": "号码身份",
+    "description": "指定集团客户的请求路由到专属池",
+    "example": "头部大客户独享一组实例，不受其他客户突发流量影响",
+    "params": [
+      {
+        "key": "tenant",
+        "label": "集团客户编码",
+        "type": "string",
+        "default": "ENT-2002"
+      },
+      {
+        "key": "pool",
+        "label": "专属池",
+        "type": "pool",
+        "default": "vip",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "集团客户 {{tenant}} → {{pool}}",
+      "kind": "route",
+      "priority": 720,
+      "match": "tenant == '{{tenant}}'",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "percent-split",
+    "name": "按号码比例分流",
+    "category": "灰度",
+    "description": "按号码分桶，把指定比例的号码稳定地分到目标池",
+    "example": "新版本先放 5% 的号码，同一号码始终看到同一版本",
+    "params": [
+      {
+        "key": "percent",
+        "label": "比例（%）",
+        "type": "number",
+        "default": "5"
+      },
+      {
+        "key": "salt",
+        "label": "分桶盐值",
+        "type": "string",
+        "default": "batch-1",
+        "help": "换一个盐值就换一批号码"
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "canary",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "{{percent}}% 号码 → {{pool}}",
+      "kind": "route",
+      "priority": 550,
+      "match": "msisdn != '' && bucket(msisdn, '{{salt}}') < {{percent}}",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "pin-instance",
+    "name": "指定号码到指定实例",
+    "category": "运维",
+    "description": "某个号码的请求固定打到某一台实例，用于线上问题复现",
+    "example": "客户投诉某个问题，把他的号码钉到一台开了调试日志的实例上",
+    "params": [
+      {
+        "key": "msisdn",
+        "label": "号码",
+        "type": "string",
+        "default": "13810010001"
+      },
+      {
+        "key": "instance",
+        "label": "实例 ID",
+        "type": "string",
+        "default": "default-az1-0001"
+      }
+    ],
+    "rule": {
+      "name": "号码钉到 {{instance}}",
+      "kind": "route",
+      "priority": 980,
+      "match": "msisdn == '{{msisdn}}'",
+      "action": {
+        "target": {
+          "instance": "{{instance}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "big-order",
+    "name": "大额订单走高配池",
+    "category": "业务",
+    "description": "订单金额超过阈值的办理请求走高配保障池",
+    "example": "高价值订单不能失败",
+    "params": [
+      {
+        "key": "amount",
+        "label": "金额阈值",
+        "type": "number",
+        "default": "10000"
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "vip",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "订单金额 ≥ {{amount}} → {{pool}}",
+      "kind": "route",
+      "priority": 750,
+      "match": "req.path.startsWith('/api/order') && body.order.amount >= {{amount}}",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "policy": {
+        "retry": {
+          "max": 2,
+          "on_5xx": true
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "path-route",
+    "name": "接口路径路由",
+    "category": "业务",
+    "description": "指定路径前缀的请求路由到指定池",
+    "example": "把导出、报表等重接口隔离到独立池",
+    "params": [
+      {
+        "key": "path",
+        "label": "路径前缀",
+        "type": "string",
+        "default": "/api/user"
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "newsys",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "{{path}} → {{pool}}",
+      "kind": "route",
+      "priority": 420,
+      "match": "req.path.startsWith('{{path}}')",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "header-match",
+    "name": "任意请求头匹配",
+    "category": "业务",
+    "description": "指定请求头等于指定值时路由到指定池",
+    "example": "合作方带特定标识头的流量单独处理",
+    "params": [
+      {
+        "key": "header",
+        "label": "请求头（小写）",
+        "type": "string",
+        "default": "x-partner"
+      },
+      {
+        "key": "value",
+        "label": "取值",
+        "type": "string",
+        "default": "alpha"
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "newsys",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "{{header}}={{value}} → {{pool}}",
+      "kind": "route",
+      "priority": 680,
+      "match": "req.header['{{header}}'] == '{{value}}'",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        }
+      },
+      "fallback": {
+        "pool": "default"
+      }
+    }
+  },
+  {
+    "id": "channel-ratelimit",
+    "name": "按渠道限流",
+    "category": "运维",
+    "description": "对指定渠道的请求限流（修饰型，不改变去向）",
+    "example": "代理商渠道刷单，先限到 20 QPS",
+    "params": [
+      {
+        "key": "channel",
+        "label": "渠道",
+        "type": "select",
+        "default": "agent",
+        "options": [
+          "hall",
+          "app",
+          "web",
+          "service",
+          "agent"
+        ]
+      },
+      {
+        "key": "qps",
+        "label": "每秒请求数",
+        "type": "number",
+        "default": "20"
+      }
+    ],
+    "rule": {
+      "name": "{{channel}} 渠道限流 {{qps}} QPS",
+      "kind": "modifier",
+      "priority": 950,
+      "match": "channel == '{{channel}}'",
+      "action": {
+        "ratelimit": {
+          "qps": "{{qps}}",
+          "burst": 10
+        }
+      }
+    }
+  },
+  {
+    "id": "fault-drill",
+    "name": "故障演练注入延迟",
+    "category": "运维",
+    "description": "对指定地市的请求在网关注入延迟（修饰型），用于演练",
+    "example": "演练某地市网络抖动时系统的表现",
+    "params": [
+      {
+        "key": "city",
+        "label": "地市",
+        "type": "city",
+        "default": "杭州"
+      },
+      {
+        "key": "delay_ms",
+        "label": "延迟（毫秒）",
+        "type": "number",
+        "default": "300"
+      },
+      {
+        "key": "percent",
+        "label": "比例（%）",
+        "type": "number",
+        "default": "50"
+      }
+    ],
+    "rule": {
+      "name": "{{city}} 注入 {{delay_ms}}ms 延迟",
+      "kind": "modifier",
+      "priority": 810,
+      "match": "city == '{{city}}'",
+      "action": {
+        "fault": {
+          "delay_ms": "{{delay_ms}}",
+          "percent": "{{percent}}"
+        }
+      }
+    }
+  },
+  {
+    "id": "mirror",
+    "name": "流量镜像",
+    "category": "灰度",
+    "description": "把指定路径的请求复制一份发往目标池，丢弃响应（修饰型）",
+    "example": "新系统上线前先用真实流量压一压",
+    "params": [
+      {
+        "key": "path",
+        "label": "路径前缀",
+        "type": "string",
+        "default": "/api/package"
+      },
+      {
+        "key": "pool",
+        "label": "镜像池",
+        "type": "pool",
+        "default": "newsys",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      },
+      {
+        "key": "percent",
+        "label": "比例（%）",
+        "type": "number",
+        "default": "20"
+      }
+    ],
+    "rule": {
+      "name": "{{path}} 镜像 {{percent}}% 到 {{pool}}",
+      "kind": "modifier",
+      "priority": 800,
+      "match": "req.path.startsWith('{{path}}')",
+      "action": {
+        "mirror": {
+          "pool": "{{pool}}",
+          "percent": "{{percent}}"
+        }
+      }
+    }
+  },
+  {
+    "id": "affinity",
+    "name": "按号码会话亲和",
+    "category": "业务",
+    "description": "同一号码的请求固定落在同一实例（Maglev 一致性哈希）",
+    "example": "提高实例本地缓存命中率",
+    "params": [
+      {
+        "key": "path",
+        "label": "路径前缀",
+        "type": "string",
+        "default": "/api/user"
+      },
+      {
+        "key": "pool",
+        "label": "目标池",
+        "type": "pool",
+        "default": "default",
+        "options": [
+          "default",
+          "vip",
+          "newsys",
+          "legacy",
+          "canary",
+          "honeypot"
+        ]
+      }
+    ],
+    "rule": {
+      "name": "{{path}} 按号码亲和",
+      "kind": "route",
+      "priority": 310,
+      "match": "req.path.startsWith('{{path}}')",
+      "action": {
+        "target": {
+          "pool": "{{pool}}"
+        },
+        "lb": "maglev",
+        "hash_key": "msisdn"
+      }
+    }
+  },
+  {
+    "id": "maintenance",
+    "name": "维护窗口拒绝",
+    "category": "运维",
+    "description": "指定路径的请求直接返回维护提示",
+    "example": "割接期间暂停办理，查询不受影响",
+    "params": [
+      {
+        "key": "path",
+        "label": "路径前缀",
+        "type": "string",
+        "default": "/api/order"
+      },
+      {
+        "key": "message",
+        "label": "提示语",
+        "type": "string",
+        "default": "系统维护中，请稍后办理"
+      }
+    ],
+    "rule": {
+      "name": "{{path}} 维护中",
+      "kind": "route",
+      "priority": 1400,
+      "match": "req.path.startsWith('{{path}}')",
+      "action": {
+        "reject": {
+          "status": 503,
+          "body": "{{message}}"
+        }
+      }
+    }
+  }
+]

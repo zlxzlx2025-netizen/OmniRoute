@@ -1,11 +1,13 @@
 package sim
 
 import (
+	"context"
 	"math"
 	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/zlxzlx2025-netizen/omniroute/pkg/config"
 )
@@ -62,6 +64,21 @@ func (in *instance) stop() {
 	_ = in.srv.Close()
 	in.srv = nil
 	in.down = true
+}
+
+// drain 优雅下线：不再接受新连接，等在途请求处理完（最多 5 秒）。用于缩容。
+func (in *instance) drain() {
+	in.mu.Lock()
+	srv := in.srv
+	in.srv = nil
+	in.down = true
+	in.mu.Unlock()
+	if srv == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_ = srv.Shutdown(ctx)
 }
 
 func (in *instance) isDown() bool {

@@ -53,9 +53,13 @@ curl http://127.0.0.1:9090/obs/api/traces/<trace_id>
 | `POST /api/rules/{id}/enable`、`/disable` | 启用 / 停用规则（立即推送到网关） |
 | `POST /api/dry-run` | 试跑：用模拟请求走一遍决策，可带上未保存的规则 |
 | `POST /api/datasets/{name}/items` | 增删名单条目，如 `{"add":["南京"]}` |
+| `POST /api/replay-check` | 回放验证：新规则会让多少真实流量改变去向 |
+| `GET /api/templates`、`POST /api/templates/{id}/render` | 规则模板库 |
+| `POST /api/releases/{id}/weight` | 调整灰度比例，如 `{"weight":10}` |
 | `GET /api/versions`、`POST /api/versions/{v}/rollback` | 配置版本与回滚 |
 | `POST /sim/api/faults` | 故障注入，如 `{"selector":"pool == 'default' && zone == 'az1'","error_rate":1}` |
 | `POST /sim/api/faults/reset` | 恢复全部故障 |
+| `POST /sim/api/scale` | 扩缩容，如 `{"pool":"default","delta":500}` |
 | `PUT /loadgen/api/loadgen` | 调整背景流量，如 `{"qps":800}` |
 | `GET /obs/api/summary?window=10` | 最近 10 秒的汇总指标 |
 | `GET /obs/api/stream` | 实时指标与事件流（SSE） |

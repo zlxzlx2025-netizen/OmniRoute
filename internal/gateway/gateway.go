@@ -52,6 +52,8 @@ type Gateway struct {
 
 	ejectMu sync.Mutex
 	ejected []string // 待汇总上报的熔断实例
+
+	samples *sampleRing // 最近的请求样本，用于新规则的回放验证
 }
 
 // New 创建网关。
@@ -70,10 +72,11 @@ func New(opts Options) *Gateway {
 		DisableCompression:  true,
 	}
 	return &Gateway{
-		opts:   opts,
-		budget: resilience.NewRetryBudget(5),
-		client: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		rep:    trace.NewReporter(opts.ObserverURL),
+		opts:    opts,
+		budget:  resilience.NewRetryBudget(5),
+		client:  &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		rep:     trace.NewReporter(opts.ObserverURL),
+		samples: newSampleRing(5000),
 	}
 }
 
@@ -160,26 +163,28 @@ type attempt struct {
 	Ms       float64 `json:"ms"`
 	Error    string  `json:"error,omitempty"`
 	Retry    bool    `json:"retry,omitempty"`
+	Hedge    bool    `json:"hedge,omitempty"`
 }
 
 // detail 是网关段的完整决策过程（仅抽样请求上报）。
 type detail struct {
-	Fields     map[string]string   `json:"fields"`
-	Steps      []decision.RuleStep `json:"steps"`
-	RouteRule  string              `json:"route_rule,omitempty"`
-	RouteName  string              `json:"route_name,omitempty"`
-	Modifiers  []string            `json:"modifiers,omitempty"`
-	Target     string              `json:"target,omitempty"`
-	Fallback   bool                `json:"fallback,omitempty"`
-	Panic      bool                `json:"panic,omitempty"`
-	LB         *lb.Detail          `json:"lb,omitempty"`
-	Attempts   []attempt           `json:"attempts,omitempty"`
-	EvalMicros float64             `json:"eval_us"`
-	Lane       string              `json:"lane,omitempty"`
-	Tags       []string            `json:"tags,omitempty"`
-	Skip       []string            `json:"skip,omitempty"`
-	Note       string              `json:"note,omitempty"`
-	Config     int                 `json:"config_version"`
+	Fields     map[string]string     `json:"fields"`
+	Steps      []decision.RuleStep   `json:"steps"`
+	RouteRule  string                `json:"route_rule,omitempty"`
+	RouteName  string                `json:"route_name,omitempty"`
+	Modifiers  []string              `json:"modifiers,omitempty"`
+	Target     string                `json:"target,omitempty"`
+	Fallback   bool                  `json:"fallback,omitempty"`
+	Panic      bool                  `json:"panic,omitempty"`
+	LB         *lb.Detail            `json:"lb,omitempty"`
+	Attempts   []attempt             `json:"attempts,omitempty"`
+	EvalMicros float64               `json:"eval_us"`
+	Lane       string                `json:"lane,omitempty"`
+	Tags       []string              `json:"tags,omitempty"`
+	Skip       []string              `json:"skip,omitempty"`
+	Note       string                `json:"note,omitempty"`
+	Config     int                   `json:"config_version"`
+	Release    *decision.ReleaseStep `json:"release,omitempty"`
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -208,7 +213,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	det := &detail{
 		Fields: d.Fields, Steps: d.Steps, RouteRule: d.RouteRule, RouteName: d.RouteName,
 		Modifiers: d.Modifiers, EvalMicros: d.EvalMicros, Lane: d.Lane, Tags: d.Tags, Config: d.ConfigVersion,
+		Release: d.Release,
 	}
+	g.samples.add(r, body)
 	for k := range d.Skip {
 		det.Skip = append(det.Skip, k)
 	}
@@ -223,6 +230,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"msisdn": d.Fields["msisdn"], "city": d.Fields["city"], "channel": d.Fields["channel"],
 			"path": r.URL.Path, "method": r.Method, "lane": d.Lane, "lb": d.LB,
 		},
+	}
+	if d.Release != nil && d.Release.Hit {
+		span.Attrs["release"] = d.Release.ReleaseID
 	}
 	finish := func(status string, code int) {
 		span.Status, span.Code = status, code
@@ -367,6 +377,38 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		timeout = time.Duration(d.Policy.TimeoutMs) * time.Millisecond
 	}
 
+	hedgeAfter := time.Duration(0)
+	if h := d.Policy.Hedge; h != nil && h.AfterMs > 0 && isRead {
+		hedgeAfter = time.Duration(h.AfterMs) * time.Millisecond
+	}
+	var detMu sync.Mutex
+	try := func(ctx context.Context, e *lb.Endpoint, retry, hedge bool) (*upstreamResp, error, time.Duration) {
+		t0 := time.Now()
+		e.Begin()
+		res, err := g.forward(ctx, e, r, body, tc, gwSpan, sampled, d.Lane, timeout)
+		took := time.Since(t0)
+		canceled := err != nil && errors.Is(ctx.Err(), context.Canceled) && r.Context().Err() == nil
+		okForLB := (err == nil && res.status < 500) || canceled
+		if e.End(took, okForLB) {
+			g.ejectMu.Lock()
+			g.ejected = append(g.ejected, e.ID)
+			g.ejectMu.Unlock()
+		}
+		at := attempt{Instance: e.ID, Pool: e.Pool, Ms: round1(float64(took.Microseconds()) / 1000), Retry: retry, Hedge: hedge}
+		switch {
+		case canceled:
+			at.Error = "对冲落败，已取消"
+		case err != nil:
+			at.Error = err.Error()
+		default:
+			at.Status = res.status
+		}
+		detMu.Lock()
+		det.Attempts = append(det.Attempts, at)
+		detMu.Unlock()
+		return res, err, took
+	}
+
 	g.budget.OnRequest()
 	var (
 		resp     *upstreamResp
@@ -398,26 +440,69 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		tried[ep] = true
-		picked = ep
-		t0 := time.Now()
-		ep.Begin()
-		res, err := g.forward(r.Context(), ep, r, body, tc, gwSpan, sampled, d.Lane, timeout)
-		upstream = time.Since(t0)
-		okForLB := err == nil && res.status < 500
-		if ep.End(upstream, okForLB) {
-			g.ejectMu.Lock()
-			g.ejected = append(g.ejected, ep.ID)
-			g.ejectMu.Unlock()
+		var (
+			res  *upstreamResp
+			err  error
+			used = ep
+			took time.Duration
+		)
+		if i == 0 && hedgeAfter > 0 {
+			// 对冲请求：首发实例迟迟不回时，并发向另一台实例再发一次，谁先成功用谁。
+			type result struct {
+				res  *upstreamResp
+				err  error
+				ep   *lb.Endpoint
+				took time.Duration
+			}
+			hctx, cancel := context.WithCancel(r.Context())
+			ch := make(chan result, 2)
+			launched := 0
+			launch := func(e *lb.Endpoint, hedge bool) {
+				launched++
+				go func() {
+					rr, er, tk := try(hctx, e, false, hedge)
+					ch <- result{rr, er, e, tk}
+				}()
+			}
+			launch(ep, false)
+			timer := time.NewTimer(hedgeAfter)
+			received, done := 0, false
+			var best *result
+			for !done && received < launched {
+				select {
+				case <-timer.C:
+					if e2, _ := lb.Pick(lb.AlgoP2CEWMA, set, healthy, key); e2 != nil && launched == 1 {
+						tried[e2] = true
+						launch(e2, true)
+						span.Attrs["hedged"] = "true"
+					}
+				case rr := <-ch:
+					received++
+					ok := rr.err == nil && rr.res.status < 500
+					if best == nil || ok {
+						cp := rr
+						best = &cp
+					}
+					done = ok
+				}
+			}
+			timer.Stop()
+			cancel()
+			for ; received < launched; received++ {
+				<-ch // 等待落败的请求退出，避免并发写入
+			}
+			res, err, used, took = best.res, best.err, best.ep, best.took
+		} else {
+			res, err, took = try(r.Context(), ep, i > 0, false)
 		}
-		at := attempt{Instance: ep.ID, Pool: ep.Pool, Ms: round1(float64(upstream.Microseconds()) / 1000), Retry: i > 0}
+		picked = used
+		upstream = took
 		if err != nil {
-			at.Error = err.Error()
 			lastErr = err
 		} else {
-			at.Status = res.status
 			resp = res
 		}
-		det.Attempts = append(det.Attempts, at)
+		ep = used
 
 		if err == nil && res.status < 500 {
 			break
@@ -594,6 +679,7 @@ func (g *Gateway) adminMux() http.Handler {
 		}
 		httpx.JSON(w, 200, out)
 	})
+	mux.HandleFunc("POST /api/replay", g.serveReplay)
 	mux.HandleFunc("GET /api/endpoints", func(w http.ResponseWriter, r *http.Request) {
 		t := g.table.Load()
 		if t == nil {

@@ -36,6 +36,9 @@ type Simulator struct {
 	db       []*dbNode
 	replicaN atomic.Uint64
 
+	nextPort int            // 扩容时分配的下一个端口
+	poolSeq  map[string]int // 每个池下一个实例序号
+
 	rep *trace.Reporter
 }
 
@@ -92,6 +95,11 @@ func (s *Simulator) startAll() error {
 		s.byID[c.ID] = in
 	}
 	s.version.Store(1)
+	s.nextPort = s.spec.BasePort + len(insts)
+	s.poolSeq = map[string]int{}
+	for _, p := range s.spec.Pools {
+		s.poolSeq[p.Name] = p.Count
+	}
 	slog.Info("模拟集群已启动", "instances", len(insts), "db_nodes", len(s.db), "elapsed", time.Since(start).Round(time.Millisecond))
 	return nil
 }
@@ -305,6 +313,23 @@ func (s *Simulator) adminMux() http.Handler {
 		}
 		httpx.JSON(w, 200, map[string]any{"affected": len(ids), "ids": sample(ids, 20)})
 	})
+	mux.HandleFunc("POST /api/scale", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Pool  string `json:"pool"`
+			Count *int   `json:"count"` // 目标实例数
+			Delta int    `json:"delta"` // 或增减数量
+		}
+		if err := httpx.Decode(r, &req); err != nil {
+			httpx.Error(w, 400, "%v", err)
+			return
+		}
+		res, err := s.scale(req.Pool, req.Count, req.Delta)
+		if err != nil {
+			httpx.Error(w, 400, "%v", err)
+			return
+		}
+		httpx.JSON(w, 200, res)
+	})
 	mux.HandleFunc("POST /api/faults/reset", func(w http.ResponseWriter, r *http.Request) {
 		n := s.resetFaults()
 		s.rep.Event(trace.Event{Type: "fault_reset", Level: "success", Title: "故障已全部恢复", Source: "sim", Data: map[string]any{"affected": n}})
@@ -467,3 +492,90 @@ func statusText(code int) string {
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// ScaleResult 是扩缩容结果。
+type ScaleResult struct {
+	Pool    string `json:"pool"`
+	Before  int    `json:"before"`
+	After   int    `json:"after"`
+	Version int64  `json:"version"`
+}
+
+// scale 调整池的实例数：扩容时监听新端口，缩容时关闭序号最大的实例。
+func (s *Simulator) scale(pool string, count *int, delta int) (ScaleResult, error) {
+	p, ok := s.pools[pool]
+	if !ok {
+		return ScaleResult{}, fmt.Errorf("池 %s 不存在", pool)
+	}
+	s.mu.Lock()
+	var members []*instance
+	for _, in := range s.instances {
+		if in.cfg.Pool == pool {
+			members = append(members, in)
+		}
+	}
+	before := len(members)
+	target := before + delta
+	if count != nil {
+		target = *count
+	}
+	if target < 1 || target > 5000 {
+		s.mu.Unlock()
+		return ScaleResult{}, fmt.Errorf("目标实例数必须在 1–5000 之间")
+	}
+	host := s.spec.Host
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	var startErr error
+	switch {
+	case target > before:
+		for i := before; i < target; i++ {
+			c := makeInstance(p, s.poolSeq[pool], host, s.nextPort)
+			s.poolSeq[pool]++
+			s.nextPort++
+			in := &instance{cfg: c, pool: p}
+			if err := in.start(s.handler(in)); err != nil {
+				startErr = err
+				break
+			}
+			s.instances = append(s.instances, in)
+			s.byID[c.ID] = in
+		}
+	case target < before:
+		remove := map[*instance]bool{}
+		for _, in := range members[target:] {
+			remove[in] = true
+			delete(s.byID, in.cfg.ID)
+		}
+		kept := s.instances[:0]
+		for _, in := range s.instances {
+			if remove[in] {
+				go in.drain() // 优雅下线：在途请求处理完再关闭
+				continue
+			}
+			kept = append(kept, in)
+		}
+		s.instances = kept
+	}
+	after := 0
+	for _, in := range s.instances {
+		if in.cfg.Pool == pool {
+			after++
+		}
+	}
+	v := s.version.Add(1)
+	s.mu.Unlock()
+
+	verb, level := "扩容", "info"
+	if after < before {
+		verb = "缩容"
+	}
+	title := fmt.Sprintf("%s：%s 池 %d → %d 台实例", verb, pool, before, after)
+	s.rep.Event(trace.Event{Type: "scaled", Level: level, Title: title, Source: "sim",
+		Data: map[string]any{"pool": pool, "before": before, "after": after, "version": v}})
+	if startErr != nil {
+		return ScaleResult{pool, before, after, v}, fmt.Errorf("部分实例启动失败：%v", startErr)
+	}
+	return ScaleResult{Pool: pool, Before: before, After: after, Version: v}, nil
+}
