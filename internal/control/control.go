@@ -418,8 +418,9 @@ func (s *Server) dryRun(w http.ResponseWriter, r *http.Request) {
 // 请求样本只留在网关内存里，返回的只有统计和脱敏示例。
 func (s *Server) replayCheck(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Rules  []config.Rule `json:"rules"`  // 新增或覆盖的规则
-		Delete []string      `json:"delete"` // 要删除的规则
+		Rules    []config.Rule `json:"rules"`    // 新增或覆盖的规则
+		Delete   []string      `json:"delete"`   // 要删除的规则
+		Announce bool          `json:"announce"` // 把结论作为事件发布（剧本中使用，大屏可见）
 	}
 	if err := httpx.Decode(r, &req); err != nil {
 		httpx.Error(w, 400, "%v", err)
@@ -459,9 +460,111 @@ func (s *Server) replayCheck(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	var res ReplayResult
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+		httpx.Error(w, 502, "网关返回的回放结果无法解析：%v", err)
+		return
+	}
+	names := map[string]string{}
+	for _, r := range cand.Rules {
+		names[r.ID] = displayName(&r)
+	}
+	res.Summary, res.Affected = summarizeReplay(&res, names)
+	if req.Announce && len(res.Errors) == 0 {
+		level := "info"
+		if len(res.Shadowed) > 0 || res.Changed > 0 && len(res.Affected) > 1 {
+			level = "warn"
+		}
+		s.event("replay_check", level, "回放验证："+res.Summary, map[string]any{
+			"samples": res.Samples, "changed": res.Changed, "affected": res.Affected, "shadowed": res.Shadowed,
+		})
+	}
+	httpx.JSON(w, 200, res)
+}
+
+// ReplayResult 是网关返回的回放结果，控制面在此基础上补充中文结论。
+type ReplayResult struct {
+	Samples     int               `json:"samples"`
+	Changed     int               `json:"changed"`
+	Transitions []json.RawMessage `json:"transitions"`
+	HitsBefore  map[string]int    `json:"hits_before"`
+	HitsAfter   map[string]int    `json:"hits_after"`
+	Shadowed    []string          `json:"shadowed"`
+	Examples    []json.RawMessage `json:"examples"`
+	Errors      []json.RawMessage `json:"errors,omitempty"`
+	ElapsedMs   float64           `json:"elapsed_ms"`
+	Summary     string            `json:"summary"`
+	Affected    []AffectedRule    `json:"affected"` // 原本由哪些规则处理的请求会改变去向
+}
+
+// AffectedRule 是受影响的原规则及其请求数。
+type AffectedRule struct {
+	RuleID string `json:"rule_id"`
+	Name   string `json:"name"`
+	Count  int    `json:"count"`
+}
+
+// summarizeReplay 生成一句话结论，例如：
+// "5000 条真实请求中 612 条（12.2%）将改变去向，涉及 VIP 号码保障 38 条、默认路由 520 条"。
+func summarizeReplay(r *ReplayResult, names map[string]string) (string, []AffectedRule) {
+	if r.Samples == 0 {
+		return "网关最近还没有收到请求，暂时无法回放", nil
+	}
+	var trans []struct {
+		From  string `json:"from"`
+		Count int    `json:"count"`
+	}
+	for _, raw := range r.Transitions {
+		var t struct {
+			From  string `json:"from"`
+			Count int    `json:"count"`
+		}
+		if json.Unmarshal(raw, &t) == nil {
+			trans = append(trans, t)
+		}
+	}
+	byRule := map[string]int{}
+	for _, t := range trans {
+		id, _, _ := strings.Cut(t.From, " → ")
+		byRule[id] += t.Count
+	}
+	var affected []AffectedRule
+	for id, n := range byRule {
+		name := names[id]
+		if name == "" {
+			name = id
+		}
+		affected = append(affected, AffectedRule{RuleID: id, Name: name, Count: n})
+	}
+	sort.Slice(affected, func(i, j int) bool { return affected[i].Count > affected[j].Count })
+
+	pct := float64(r.Changed) / float64(r.Samples) * 100
+	msg := fmt.Sprintf("%d 条真实请求中 %d 条（%.1f%%）将改变去向", r.Samples, r.Changed, pct)
+	if r.Changed == 0 {
+		msg = fmt.Sprintf("%d 条真实请求中没有请求会改变去向", r.Samples)
+	}
+	if len(affected) > 0 {
+		parts := make([]string, 0, 6)
+		for i, a := range affected {
+			if i == 6 {
+				parts = append(parts, fmt.Sprintf("等 %d 条规则", len(affected)))
+				break
+			}
+			parts = append(parts, fmt.Sprintf("%s %d 条", a.Name, a.Count))
+		}
+		msg += "，原本由" + strings.Join(parts, "、") + "处理"
+	}
+	if len(r.Shadowed) > 0 {
+		sh := make([]string, len(r.Shadowed))
+		for i, id := range r.Shadowed {
+			sh[i] = names[id]
+			if sh[i] == "" {
+				sh[i] = id
+			}
+		}
+		msg += "；" + strings.Join(sh, "、") + "将被完全遮蔽"
+	}
+	return msg, affected
 }
 
 // describeTarget 统计决策目标在当前拓扑中对应多少个实例。

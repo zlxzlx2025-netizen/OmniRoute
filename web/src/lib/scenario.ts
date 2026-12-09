@@ -25,6 +25,8 @@ export const runner = reactive({
   step: -1, // -1 表示尚未开始
   running: false,
   error: '',
+  note: '', // 当前步骤动作产生的结论（如回放验证结果）
+  noteLevel: 'info' as 'info' | 'warn',
   log: [] as string[],
 })
 
@@ -37,6 +39,7 @@ export function selectScenario(id: string) {
   runner.current = runner.list.find((s) => s.id === id) || null
   runner.step = -1
   runner.error = ''
+  runner.note = ''
   runner.log = []
 }
 
@@ -81,6 +84,14 @@ async function runAction(a: any) {
       return sleep(Number(v) || 0)
     case 'reset':
       return api.post('/api/demo/reset')
+    case 'replay_check': {
+      const r = await api.post('/api/replay-check', { rules: v.rules, delete: v.delete, announce: true })
+      if (r.errors?.length) throw new Error(r.errors.map((e: any) => e.error).join('；'))
+      runner.note = r.summary
+      const vipHit = (r.affected || []).some((a: any) => a.rule_id === 'vip-guarantee')
+      runner.noteLevel = vipHit || r.shadowed?.length ? 'warn' : 'info'
+      return r
+    }
   }
   throw new Error('未知动作：' + kind)
 }
@@ -107,6 +118,7 @@ export async function goTo(index: number) {
   runner.running = true
   runner.error = ''
   runner.step = index
+  runner.note = ''
   await syncState()
   try {
     for (const a of sc.steps[index].actions || []) {

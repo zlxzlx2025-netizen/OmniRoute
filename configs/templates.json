@@ -296,7 +296,7 @@
     "name": "UA 特征送入蜜罐",
     "category": "安全",
     "description": "User-Agent 命中正则的请求静默送入蜜罐",
-    "example": "新出现的爬虫特征，几十秒内拦截",
+    "example": "新出现的爬虫特征，一分钟内加上拦截",
     "params": [
       {
         "key": "pattern",

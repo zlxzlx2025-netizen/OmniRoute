@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/rand/v2"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ type Options struct {
 	Addr       string // 管理接口，默认 :9300
 	ConfigFile string // configs/loadgen.json
 	TargetURL  string // 网关地址，覆盖配置文件
+	ReadyURL   string // 网关就绪检查地址；设置后等网关就绪再开始发流量
 }
 
 // Spec 是 configs/loadgen.json 的格式。
@@ -69,6 +71,9 @@ type Generator struct {
 
 	sent, ok, errs, dropped atomic.Int64
 	limited                 atomic.Int64
+	ready                   atomic.Bool
+	errMu                   sync.Mutex
+	errReasons              map[string]int64
 	window                  [10]int64
 	windowSec               [10]int64
 	wmu                     sync.Mutex
@@ -102,11 +107,43 @@ func Run(ctx context.Context, opts Options) error {
 			},
 		},
 	}
-	go g.loop(ctx)
+	g.errReasons = map[string]int64{}
+	go func() {
+		g.waitReady(ctx, opts.ReadyURL)
+		g.loop(ctx)
+	}()
 	if opts.Addr == "" {
 		opts.Addr = ":9300"
 	}
 	return httpx.Serve("loadgen", opts.Addr, httpx.CORS(g.mux()))
+}
+
+// waitReady 等网关收到配置和拓扑后再开始发流量，避免启动瞬间产生无意义的 503。
+func (g *Generator) waitReady(ctx context.Context, url string) {
+	defer g.ready.Store(true)
+	if url == "" {
+		return
+	}
+	client := &http.Client{Timeout: time.Second}
+	deadline := time.Now().Add(60 * time.Second)
+	for ctx.Err() == nil && time.Now().Before(deadline) {
+		if resp, err := client.Get(url); err == nil {
+			resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				slog.Info("网关已就绪，开始产生背景流量")
+				return
+			}
+		}
+		time.Sleep(300 * time.Millisecond)
+	}
+	slog.Warn("等待网关就绪超时，仍然开始产生背景流量")
+}
+
+func (g *Generator) countErr(reason string) {
+	g.errs.Add(1)
+	g.errMu.Lock()
+	g.errReasons[reason]++
+	g.errMu.Unlock()
 }
 
 func (g *Generator) loop(ctx context.Context) {
@@ -185,7 +222,7 @@ func (g *Generator) fire(ctx context.Context) {
 	g.count()
 	resp, err := g.client.Do(req)
 	if err != nil {
-		g.errs.Add(1)
+		g.countErr("网络错误")
 		return
 	}
 	_, _ = io.Copy(io.Discard, resp.Body)
@@ -194,7 +231,7 @@ func (g *Generator) fire(ctx context.Context) {
 	case resp.StatusCode == http.StatusTooManyRequests:
 		g.limited.Add(1)
 	case resp.StatusCode >= 500:
-		g.errs.Add(1)
+		g.countErr(fmt.Sprintf("HTTP %d", resp.StatusCode))
 	default:
 		g.ok.Add(1)
 	}
@@ -282,17 +319,19 @@ func choose(xs []string, def string) string {
 
 // Status 是流量发生器的状态。
 type Status struct {
-	Enabled   bool           `json:"enabled"`
-	QPS       float64        `json:"qps"`
-	ActualQPS float64        `json:"actual_qps"`
-	Mix       map[string]int `json:"mix"`
-	Personas  []PersonaInfo  `json:"personas"`
-	Sent      int64          `json:"sent"`
-	OK        int64          `json:"ok"`
-	Errors    int64          `json:"errors"`
-	Limited   int64          `json:"ratelimited"`
-	Dropped   int64          `json:"dropped"`
-	Inflight  int            `json:"inflight"`
+	Enabled   bool             `json:"enabled"`
+	QPS       float64          `json:"qps"`
+	ActualQPS float64          `json:"actual_qps"`
+	Mix       map[string]int   `json:"mix"`
+	Personas  []PersonaInfo    `json:"personas"`
+	Sent      int64            `json:"sent"`
+	OK        int64            `json:"ok"`
+	Errors    int64            `json:"errors"`
+	Limited   int64            `json:"ratelimited"`
+	Dropped   int64            `json:"dropped"`
+	Inflight  int              `json:"inflight"`
+	Ready     bool             `json:"ready"`            // 是否已开始产生流量
+	ErrorsBy  map[string]int64 `json:"errors_by_reason"` // 错误按原因分类
 }
 
 // PersonaInfo 是角色的展示信息。
@@ -308,8 +347,13 @@ func (g *Generator) status() Status {
 	s := Status{
 		Enabled: g.spec.Enabled, QPS: g.spec.QPS, ActualQPS: g.actualQPS(), Mix: map[string]int{},
 		Sent: g.sent.Load(), OK: g.ok.Load(), Errors: g.errs.Load(), Limited: g.limited.Load(),
-		Dropped: g.dropped.Load(), Inflight: len(g.sem),
+		Dropped: g.dropped.Load(), Inflight: len(g.sem), Ready: g.ready.Load(), ErrorsBy: map[string]int64{},
 	}
+	g.errMu.Lock()
+	for k, v := range g.errReasons {
+		s.ErrorsBy[k] = v
+	}
+	g.errMu.Unlock()
 	for _, p := range g.spec.Personas {
 		s.Mix[p.Name] = p.Weight
 		s.Personas = append(s.Personas, PersonaInfo{Name: p.Name, Label: p.Label, Weight: p.Weight})
@@ -340,6 +384,15 @@ func (g *Generator) mux() http.Handler {
 		if req.Reset {
 			g.spec.Enabled, g.spec.QPS = g.initial.Enabled, g.initial.QPS
 			g.spec.Personas = append([]Persona(nil), g.initial.Personas...)
+			// 恢复现场时清零累计计数，避免演示中注入的故障留下误导性的数字
+			g.sent.Store(0)
+			g.ok.Store(0)
+			g.errs.Store(0)
+			g.limited.Store(0)
+			g.dropped.Store(0)
+			g.errMu.Lock()
+			g.errReasons = map[string]int64{}
+			g.errMu.Unlock()
 		}
 		if req.Enabled != nil {
 			g.spec.Enabled = *req.Enabled

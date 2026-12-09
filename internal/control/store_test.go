@@ -131,3 +131,22 @@ func TestScenariosLoad(t *testing.T) {
 		}
 	}
 }
+
+func TestSummarizeReplay(t *testing.T) {
+	r := &ReplayResult{
+		Samples: 5000, Changed: 600,
+		Transitions: []json.RawMessage{
+			json.RawMessage(`{"from":"default → default","to":"x → newsys","count":520}`),
+			json.RawMessage(`{"from":"vip-guarantee → vip","to":"x → newsys","count":80}`),
+		},
+		Shadowed: []string{"legacy-client"},
+	}
+	msg, aff := summarizeReplay(r, map[string]string{"default": "默认路由", "vip-guarantee": "VIP 号码保障", "legacy-client": "老客户端兜底"})
+	want := "5000 条真实请求中 600 条（12.0%）将改变去向，原本由默认路由 520 条、VIP 号码保障 80 条处理；老客户端兜底将被完全遮蔽"
+	if msg != want {
+		t.Fatalf("got  %s\nwant %s", msg, want)
+	}
+	if len(aff) != 2 || aff[1].RuleID != "vip-guarantee" {
+		t.Fatalf("affected=%+v", aff)
+	}
+}
