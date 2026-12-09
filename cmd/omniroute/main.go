@@ -152,6 +152,7 @@ func runSim(ctx context.Context, f *flags) error {
 func runLoadgen(ctx context.Context, f *flags) error {
 	return loadgen.Run(ctx, loadgen.Options{
 		Addr: f.loadgenAddr, ConfigFile: filepath.Join(f.configDir, "loadgen.json"), TargetURL: f.url(f.gatewayAddr),
+		ReadyURL: f.url(f.gatewayAdmin) + "/readyz",
 	})
 }
 

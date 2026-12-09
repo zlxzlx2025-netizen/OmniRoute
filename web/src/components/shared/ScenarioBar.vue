@@ -16,6 +16,7 @@
         <span class="text">{{ current?.say || runner.current.summary }}</span>
       </div>
       <div v-if="current?.detail" class="detail">{{ current.detail }}</div>
+      <div v-if="runner.note" :class="['note', runner.noteLevel]">{{ runner.note }}</div>
       <div v-if="runner.error" class="err">{{ runner.error }}</div>
     </div>
     <div class="say idle" v-else>选择一个剧本，按「下一步」或空格键推进。每一步的操作会自动执行，监控大屏同步聚焦。</div>
@@ -130,6 +131,27 @@ select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.note {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  background: rgba(63, 208, 224, 0.12);
+  border-left: 3px solid var(--c-flow);
+}
+.note.warn {
+  background: rgba(242, 179, 61, 0.14);
+  border-left-color: var(--c-vip);
+}
+.light .note {
+  background: var(--accent-soft);
+  border-left-color: var(--accent);
+}
+.light .note.warn {
+  background: #fff6e2;
+  border-left-color: #d99a1c;
 }
 .err {
   color: var(--c-error);

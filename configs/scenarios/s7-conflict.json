@@ -6,15 +6,126 @@
   "steps": [
     {
       "say": "有人提交一条宽泛的新规则：所有办理请求都走新系统，优先级 950",
-      "detail": "在控制台「路由规则」新建，条件 req.path.startsWith('/api/order')，目标「割接新系统」"
+      "detail": "先不发布。系统用网关最近 5000 条真实请求把这条规则回放一遍",
+      "focus": [
+        "events",
+        "rules"
+      ],
+      "actions": [
+        {
+          "replay_check": {
+            "rules": [
+              {
+                "id": "order-to-newsys",
+                "name": "办理请求全部走新系统",
+                "kind": "route",
+                "priority": 950,
+                "enabled": true,
+                "match": "req.path.startsWith('/api/order')",
+                "action": {
+                  "target": {
+                    "pool": "newsys"
+                  },
+                  "lb": "p2c_ewma"
+                },
+                "fallback": {
+                  "pool": "default"
+                }
+              }
+            ]
+          }
+        }
+      ]
     },
     {
-      "say": "发布前回放：用网关最近 5000 条真实请求重放",
-      "detail": "点「回放验证」：约 12% 的请求会改变去向，其中包括 VIP 号码的办理请求"
+      "say": "问题暴露：它的优先级高于 VIP 保障和爬虫拦截",
+      "detail": "直接发布的话，VIP 号码的办理请求会被截走，已识别的爬虫也会被放进新系统；回放在发布前就把问题找出来了",
+      "focus": [
+        "events"
+      ]
     },
     {
-      "say": "问题暴露了：优先级高于 VIP 保障，VIP 号码会被截走",
-      "detail": "把优先级改为 400 后再回放，VIP 不再受影响，放心发布"
+      "say": "把优先级改为 400 再回放：VIP 号码不再受影响",
+      "detail": "只有原本走默认池的办理请求会改去新系统，这正是预期",
+      "focus": [
+        "events",
+        "rules"
+      ],
+      "actions": [
+        {
+          "replay_check": {
+            "rules": [
+              {
+                "id": "order-to-newsys",
+                "name": "办理请求全部走新系统",
+                "kind": "route",
+                "priority": 400,
+                "enabled": true,
+                "match": "req.path.startsWith('/api/order')",
+                "action": {
+                  "target": {
+                    "pool": "newsys"
+                  },
+                  "lb": "p2c_ewma"
+                },
+                "fallback": {
+                  "pool": "default"
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "say": "确认无误，发布",
+      "detail": "配置 1 秒内推送到网关并生效",
+      "focus": [
+        "rules",
+        "events"
+      ],
+      "actions": [
+        {
+          "rule_upsert": {
+            "id": "order-to-newsys",
+            "name": "办理请求全部走新系统",
+            "kind": "route",
+            "priority": 400,
+            "enabled": true,
+            "match": "req.path.startsWith('/api/order')",
+            "action": {
+              "target": {
+                "pool": "newsys"
+              },
+              "lb": "p2c_ewma"
+            },
+            "fallback": {
+              "pool": "default"
+            }
+          }
+        },
+        {
+          "wait": 800
+        },
+        {
+          "submit": {
+            "persona": "normal",
+            "api": "order"
+          }
+        }
+      ]
+    },
+    {
+      "say": "恢复现场",
+      "detail": "删除这条演示规则",
+      "focus": [
+        "rules"
+      ],
+      "actions": [
+        {
+          "rule_delete": "order-to-newsys"
+        }
+      ]
     }
   ]
 }

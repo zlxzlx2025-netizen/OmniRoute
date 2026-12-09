@@ -76,6 +76,8 @@ function describe(a: any) {
       return `等待 ${v / 1000} 秒`
     case 'reset':
       return '恢复现场'
+    case 'replay_check':
+      return `回放验证：${v.rules?.[0]?.name || ''}（优先级 ${v.rules?.[0]?.priority ?? ''}）`
   }
   return k
 }

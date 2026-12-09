@@ -660,6 +660,13 @@ func (g *Gateway) adminMux() http.Handler {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 200, map[string]string{"status": "ok"})
 	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if g.engine.Load() == nil || g.table.Load() == nil {
+			httpx.Error(w, http.StatusServiceUnavailable, "网关尚未收到配置或实例拓扑")
+			return
+		}
+		httpx.JSON(w, 200, map[string]string{"status": "ready"})
+	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		out := map[string]any{"id": g.opts.ID}
 		if e := g.engine.Load(); e != nil {

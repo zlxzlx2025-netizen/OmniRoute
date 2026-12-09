@@ -40,6 +40,8 @@
       </ScreenPanel>
     </div>
 
+    <ReplayCallout />
+
     <div class="bottom">
       <ScreenPanel title="流量构成与延迟" hint="虚线竖线标记关键事件" :focused="is('traffic')" :dimmed="dim('traffic')">
         <TrafficChart />
@@ -66,6 +68,7 @@ import TrafficChart from '../components/screen/TrafficChart.vue'
 import DecisionStream from '../components/screen/DecisionStream.vue'
 import EventTimeline from '../components/screen/EventTimeline.vue'
 import ScenarioProgress from '../components/shared/ScenarioProgress.vue'
+import ReplayCallout from '../components/screen/ReplayCallout.vue'
 
 const { state } = useLive()
 const mode = ref<'health' | 'latency' | 'version'>('health')
